@@ -38,6 +38,27 @@ public final class DiffEditorView: NSView {
     private var trackingArea: NSTrackingArea?
     private var paragraphStyleCache: [CGFloat: NSParagraphStyle] = [:]
 
+    /// Whether long lines wrap at word boundaries in this editor.
+    public var isWordWrapEnabled: Bool = true {
+        didSet {
+            guard isWordWrapEnabled != oldValue else { return }
+            paragraphStyleCache.removeAll()
+            applyWordWrapSettings()
+        }
+    }
+
+    /// Prefix-sum visual line offsets per aligned row (length `alignedRowCount + 1`).
+    public private(set) var rowOffsets: [Int] = []
+
+    public func setRowOffsets(_ offsets: [Int]) {
+        guard rowOffsets != offsets else { return }
+        rowOffsets = offsets
+        layoutManager.rowOffsets = offsets
+        gutterView.rowOffsets = offsets
+        actionMarginView?.rowOffsets = offsets
+        textView.needsDisplay = true
+    }
+
     public init(side: EditorSide) {
         self.side = side
 
@@ -58,7 +79,7 @@ public final class DiffEditorView: NSView {
 
         let containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         let textContainer = NSTextContainer(size: containerSize)
-        textContainer.widthTracksTextView = false
+        textContainer.widthTracksTextView = isWordWrapEnabled
         textContainer.heightTracksTextView = false
         textContainer.lineFragmentPadding = 5
         layoutManager.addTextContainer(textContainer)
@@ -80,11 +101,34 @@ public final class DiffEditorView: NSView {
         let style = NSMutableParagraphStyle()
         style.minimumLineHeight = DiffTheme.editorLineHeight
         style.maximumLineHeight = DiffTheme.editorLineHeight
-        style.lineBreakMode = .byClipping
+        style.lineBreakMode = isWordWrapEnabled ? .byWordWrapping : .byClipping
         style.paragraphSpacingBefore = spacingBefore
         let frozen = style.copy() as! NSParagraphStyle
         paragraphStyleCache[spacingBefore] = frozen
         return frozen
+    }
+
+    private func applyWordWrapSettings() {
+        textView.defaultParagraphStyle = makeEditorParagraphStyle()
+        textView.typingAttributes = baseTextAttributes
+        if isWordWrapEnabled {
+            scrollView.hasHorizontalScroller = false
+            textView.isHorizontallyResizable = false
+            textView.textContainer?.widthTracksTextView = true
+            let containerWidth = max(0, scrollView.contentView.bounds.width - textView.textContainerInset.width * 2)
+            textView.textContainer?.size = NSSize(width: containerWidth, height: CGFloat.greatestFiniteMagnitude)
+            let clip = scrollView.contentView
+            if clip.bounds.origin.x != 0 {
+                clip.scroll(to: NSPoint(x: 0, y: clip.bounds.origin.y))
+                scrollView.reflectScrolledClipView(clip)
+            }
+        } else {
+            scrollView.hasHorizontalScroller = true
+            textView.isHorizontallyResizable = true
+            textView.textContainer?.widthTracksTextView = false
+            textView.textContainer?.size = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        }
+        needsLayout = true
     }
 
     private var baseTextAttributes: [NSAttributedString.Key: Any] {
@@ -111,7 +155,7 @@ public final class DiffEditorView: NSView {
         textView.minSize = NSSize(width: 0, height: 0)
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.isVerticallyResizable = true
-        textView.isHorizontallyResizable = true
+        textView.isHorizontallyResizable = !isWordWrapEnabled
         textView.autoresizingMask = []
         textView.textContainerInset = NSSize(width: 4, height: DiffTheme.editorTextInsetY)
 
@@ -140,7 +184,7 @@ public final class DiffEditorView: NSView {
         // Configure scroll view
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = true
+        scrollView.hasHorizontalScroller = !isWordWrapEnabled
         scrollView.autohidesScrollers = false
         scrollView.borderType = .noBorder
         scrollView.documentView = textView
@@ -272,24 +316,80 @@ public final class DiffEditorView: NSView {
         return -convert(NSPoint.zero, from: textView).y
     }
 
+    /// Usable width inside the text container for wrapping calculations.
+    public var usableWrapWidth: CGFloat {
+        let insetWidth = textView.textContainerInset.width * 2
+        let clipWidth = scrollView.contentView.bounds.width
+        let containerWidth = clipWidth > 0 ? max(0, clipWidth - insetWidth) : (textView.textContainer?.size.width ?? 0)
+        let padding = (textView.textContainer?.lineFragmentPadding ?? 5) * 2
+        return max(0, containerWidth - padding)
+    }
+
+    /// Number of visual lines that `range` occupies at the current wrap width.
+    public func visualLineCount(forLineRange range: NSRange) -> Int {
+        guard isWordWrapEnabled else { return 1 }
+        let str = textStorage.mutableString
+        var len = range.length
+        while len > 0 {
+            let ch = str.character(at: range.location + len - 1)
+            if ch == 0x0A || ch == 0x0D { len -= 1 } else { break }
+        }
+        guard len > 0 else { return 1 }
+
+        let usable = usableWrapWidth
+        let charAdvance = DiffTheme.editorFont.maximumAdvancement.width
+        guard usable >= charAdvance * 2 else { return 1 }
+
+        let contentRange = NSRange(location: range.location, length: len)
+        if CGFloat(len) * charAdvance * 2.0 <= usable,
+           str.range(of: "\t", options: [], range: contentRange).location == NSNotFound {
+            return 1
+        }
+
+        let lineStr = str.substring(with: contentRange)
+        let attrStr = NSAttributedString(string: lineStr, attributes: [
+            .font: DiffTheme.editorFont,
+            .paragraphStyle: makeEditorParagraphStyle()
+        ])
+        let typesetter = CTTypesetterCreateWithAttributedString(attrStr)
+        var start = 0
+        var count = 0
+        let totalLen = attrStr.length
+        while start < totalLen {
+            let next = CTTypesetterSuggestLineBreak(typesetter, start, Double(usable))
+            start += max(1, next)
+            count += 1
+        }
+        return max(1, count)
+    }
+
     /// Size the document needs on its own: enough rows for the aligned diff and the widest line.
     public func naturalDocumentSize(rowCount: Int? = nil) -> NSSize {
         // Never force layout here: this runs on every keystroke and every diff, and a full
-        // TextKit layout of a large file costs ~50µs per line. Every row is exactly
+        // TextKit layout of a large file costs ~50µs per line. Every visual row is
         // `editorLineHeight` tall, so the height is known from counts alone; the width comes
-        // from the last diff's estimate plus whatever TextKit has already laid out (which
-        // always includes the line being typed in).
-        // Lines typed since the last diff are not in rowCount yet; never cut them off.
+        // from the clip view (when wrapped) or the last diff's estimate (when unwrapped).
         let linesSinceDiff = max(0, lineCount - diffedLineCount)
-        let rows = max((rowCount ?? gutterView.rowInfos.count) + linesSinceDiff, lineCount, 1)
+        let baseRows: Int
+        if isWordWrapEnabled, let totalVisual = rowOffsets.last, !rowOffsets.isEmpty {
+            baseRows = totalVisual
+        } else {
+            baseRows = rowCount ?? gutterView.rowInfos.count
+        }
+        let rows = max(baseRows + linesSinceDiff, lineCount, 1)
         let contentHeight = DiffTheme.editorTextInsetY * 2 + CGFloat(rows) * DiffTheme.editorLineHeight
+        let height = max(scrollView.contentView.bounds.height, contentHeight + 80.0)
+
+        if isWordWrapEnabled {
+            let width = max(1.0, scrollView.contentView.bounds.width)
+            return NSSize(width: ceil(width), height: ceil(height))
+        }
 
         var usedWidth = CGFloat(estimatedMaxColumns) * DiffTheme.editorFont.maximumAdvancement.width
             + textView.textContainerInset.width * 2 + (textView.textContainer?.lineFragmentPadding ?? 0) * 2
         if let container = textView.textContainer {
             usedWidth = max(usedWidth, layoutManager.usedRect(for: container).width)
         }
-        let height = max(scrollView.contentView.bounds.height, contentHeight + 80.0)
         let width = max(scrollView.contentView.bounds.width, usedWidth + 80.0)
         return NSSize(width: ceil(width), height: ceil(height))
     }
@@ -360,9 +460,10 @@ public final class DiffEditorView: NSView {
         hunkActionButtonHunkId = hunk.id
 
         let startRow = hunk.alignedRowRange.lowerBound
-        let rowCount = max(1, hunk.alignedRowRange.count)
-        let totalHunkHeight = CGFloat(rowCount) * DiffTheme.editorLineHeight
-        let yInDoc = DiffTheme.editorTextInsetY + CGFloat(startRow) * DiffTheme.editorLineHeight
+        let endRow = hunk.alignedRowRange.upperBound
+        let yInDoc = rowTopY(forRow: startRow, rowOffsets: rowOffsets)
+        let endYInDoc = rowTopY(forRow: endRow, rowOffsets: rowOffsets)
+        let totalHunkHeight = max(DiffTheme.editorLineHeight, endYInDoc - yInDoc)
         let yInView = yInDoc - documentOffsetY
         let btnHeight: CGFloat = 22.0
         let btnWidth: CGFloat = 24.0
@@ -408,7 +509,7 @@ public final class DiffEditorView: NSView {
 
     public override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        onHoverRow?(rowIndex(atY: point.y, scrollOffset: documentOffsetY))
+        onHoverRow?(rowIndex(atY: point.y, scrollOffset: documentOffsetY, rowOffsets: rowOffsets, rowCount: gutterView.rowInfos.count))
     }
 
     public override func mouseExited(with event: NSEvent) {

@@ -465,6 +465,53 @@ public enum RegressionTests {
             try expect(unlaid < left.textStorage.length, "Load must leave layout lazy (first unlaid index \(unlaid))")
             try expect(left.textView.selectedRange().location == 0, "Caret goes to the top of an opened file")
         }
+
+        testRunner("Word wrap is enabled by default on both panes and keeps wrapped rows aligned") {
+            let controller = MainWindowController()
+            defer { controller.window?.close() }
+            controller.window?.layoutIfNeeded()
+
+            try expect(controller.wordWrapCheckbox.state == .on, "Word wrap toggle should be on by default")
+            try expect(controller.diffCoordinator.isWordWrapEnabled, "Coordinator word wrap should be on by default")
+
+            let left = controller.containerView.leftEditor
+            let right = controller.containerView.rightEditor
+            try expect(left.isWordWrapEnabled && right.isWordWrapEnabled, "Both editors should wrap by default")
+            try expect(left.textView.textContainer?.widthTracksTextView == true, "Left container should track text view width")
+            try expect(right.textView.textContainer?.widthTracksTextView == true, "Right container should track text view width")
+            try expect(!left.scrollView.hasHorizontalScroller && !right.scrollView.hasHorizontalScroller, "Horizontal scrollers should be hidden when wrapped")
+
+            let longLine = String(repeating: "word ", count: 60)
+            controller.diffCoordinator.setInitialTexts(
+                left: "\(longLine)\nsecond left",
+                right: "short\nsecond right"
+            )
+            controller.window?.layoutIfNeeded()
+
+            try expect(left.rowOffsets.count == 3, "Expected 3 offsets for 2 aligned rows, got \(left.rowOffsets)")
+            try expect(left.rowOffsets == right.rowOffsets, "Both panes must share identical rowOffsets")
+            try expect(left.rowOffsets[1] > 1, "Wrapped first row should span multiple visual lines, got \(left.rowOffsets[1])")
+            try expect(left.textView.frame.height == right.textView.frame.height, "Both panes must have identical document height")
+
+            // Right line 2 ("second right") must have paragraphSpacingBefore matching the wrapped lines of row 0.
+            let rightRanges = DiffEngine.lineRanges(in: right.textStorage.mutableString)
+            let pStyle = right.textStorage.attribute(.paragraphStyle, at: rightRanges[1].location, effectiveRange: nil) as? NSParagraphStyle
+            let expectedSpacing = CGFloat(left.rowOffsets[1] - 1) * DiffTheme.editorLineHeight
+            try expect(pStyle?.paragraphSpacingBefore == expectedSpacing, "Right line 2 spacing \(String(describing: pStyle?.paragraphSpacingBefore)) != \(expectedSpacing)")
+            try expect(pStyle?.lineBreakMode == .byWordWrapping, "Paragraph style should use word wrapping")
+
+            // Toggle word wrap off via menu action
+            controller.toggleWordWrapFromMenu(nil)
+            try expect(controller.wordWrapCheckbox.state == .off, "Word wrap toggle should be off")
+            try expect(!left.isWordWrapEnabled && !right.isWordWrapEnabled, "Both editors should disable word wrap")
+            try expect(left.scrollView.hasHorizontalScroller && right.scrollView.hasHorizontalScroller, "Horizontal scrollers should appear when unwrapped")
+            try expect(left.rowOffsets == [0, 1, 2], "Unwrapped rowOffsets should be 1 visual line per row, got \(left.rowOffsets)")
+
+            // Toggle back on
+            controller.toggleWordWrapFromMenu(nil)
+            try expect(controller.wordWrapCheckbox.state == .on, "Word wrap toggle should be back on")
+            try expect(left.rowOffsets[1] > 1, "Wrapped rowOffsets should be restored")
+        }
     }
 
 

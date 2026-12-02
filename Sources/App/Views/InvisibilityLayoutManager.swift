@@ -11,6 +11,9 @@ public final class InvisibilityLayoutManager: NSLayoutManager, NSLayoutManagerDe
     /// Per-row diff styling, indexed by aligned row (0-based).
     public var lineKinds: [DiffLineKind] = []
 
+    /// Prefix-sum visual line offsets per aligned row (length `lineKinds.count + 1`).
+    public var rowOffsets: [Int] = []
+
     /// Word-level highlight spans: alignedRowIndex (0-based) -> [WordHighlightSpan]
     public var lineWordHighlights: [Int: [WordHighlightSpan]] = [:]
 
@@ -53,19 +56,25 @@ public final class InvisibilityLayoutManager: NSLayoutManager, NSLayoutManagerDe
     ///   - containerOrigin: text container origin, for converting glyph rects to view coordinates.
     public func drawDiffBackground(in dirtyRect: NSRect, rowOriginY: CGFloat, containerOrigin origin: NSPoint, viewWidth: CGFloat) {
         let lineHeight = DiffTheme.editorLineHeight
-        guard !lineKinds.isEmpty else { return }
-
-        let firstRow = max(0, Int(floor((dirtyRect.minY - rowOriginY) / lineHeight)))
-        let lastRow = min(lineKinds.count - 1, Int(ceil((dirtyRect.maxY - rowOriginY) / lineHeight)))
-        guard firstRow <= lastRow else { return }
+        guard let rows = visibleRowRange(
+            in: dirtyRect,
+            scrollOffset: DiffTheme.editorTextInsetY - rowOriginY,
+            rowCount: lineKinds.count,
+            rowOffsets: rowOffsets
+        ) else { return }
 
         let fillWidth = max(viewWidth, dirtyRect.maxX)
 
-        for rowIdx in firstRow...lastRow {
+        for rowIdx in rows {
             let kind = lineKinds[rowIdx]
             guard kind != .unchanged else { continue }
 
-            let lineRect = NSRect(x: 0, y: rowOriginY + CGFloat(rowIdx) * lineHeight, width: fillWidth, height: lineHeight)
+            let lineRect = NSRect(
+                x: 0,
+                y: rowTopY(forRow: rowIdx, rowOffsets: rowOffsets, originY: rowOriginY),
+                width: fillWidth,
+                height: rowHeight(forRow: rowIdx, rowOffsets: rowOffsets)
+            )
 
             if kind == .spacer {
                 DiffTheme.drawSpacer(in: lineRect, dirtyRect: dirtyRect)
@@ -97,19 +106,25 @@ public final class InvisibilityLayoutManager: NSLayoutManager, NSLayoutManagerDe
                     guard glyphs.length > 0 else { continue }
                     // Horizontal extent from glyph positions: enclosing rects of control glyphs
                     // (e.g. a trailing "\r") stretch to the end of the line fragment.
-                    let startX = location(forGlyphAt: glyphs.location).x
-                    let lastGlyph = NSMaxRange(glyphs) - 1
-                    let lastBounds = boundingRect(forGlyphRange: NSRange(location: lastGlyph, length: 1), in: container)
-                    let fragment = lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
-                    let endX = min(lastBounds.maxX - fragment.minX, location(forGlyphAt: lastGlyph).x + 2 * DiffTheme.editorFont.maximumAdvancement.width)
-                    // Clamp vertically to the row so paragraph spacing above the line is not tinted.
-                    let highlight = NSRect(
-                        x: origin.x + fragment.minX + startX,
-                        y: lineRect.origin.y + 2,
-                        width: max(2, endX - startX), // zero-width chars stay visible
-                        height: lineHeight - 4
-                    )
-                    NSBezierPath(roundedRect: highlight, xRadius: 2, yRadius: 2).fill()
+                    enumerateLineFragments(forGlyphRange: glyphs) { fragRect, _, _, fragGlyphRange, _ in
+                        let sub = NSIntersectionRange(glyphs, fragGlyphRange)
+                        guard sub.length > 0 else { return }
+                        let startX = self.location(forGlyphAt: sub.location).x
+                        let lastGlyph = NSMaxRange(sub) - 1
+                        let lastBounds = self.boundingRect(forGlyphRange: NSRange(location: lastGlyph, length: 1), in: container)
+                        let endX = min(
+                            lastBounds.maxX - fragRect.minX,
+                            self.location(forGlyphAt: lastGlyph).x + 2 * DiffTheme.editorFont.maximumAdvancement.width
+                        )
+                        // Clamp vertically to the text line so paragraph spacing above the line is not tinted.
+                        let highlight = NSRect(
+                            x: origin.x + fragRect.minX + startX,
+                            y: origin.y + fragRect.maxY - lineHeight + 2,
+                            width: max(2, endX - startX), // zero-width chars stay visible
+                            height: lineHeight - 4
+                        )
+                        NSBezierPath(roundedRect: highlight, xRadius: 2, yRadius: 2).fill()
+                    }
                 }
             }
         }

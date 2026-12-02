@@ -26,6 +26,13 @@ public final class DiffActionMarginView: NSView {
             needsDisplay = true
         }
     }
+    public var rowOffsets: [Int] = [] {
+        didSet {
+            if rowOffsets != oldValue {
+                needsDisplay = true
+            }
+        }
+    }
 
     public weak var targetScrollView: NSScrollView?
     public var onHoverRow: ((Int?) -> Void)?
@@ -85,7 +92,7 @@ public final class DiffActionMarginView: NSView {
     public override func mouseMoved(with event: NSEvent) {
         NSCursor.arrow.set()
         let point = convert(event.locationInWindow, from: nil)
-        if let rowIdx = rowIndex(atY: point.y, scrollOffset: scrollOffset), rowIdx < rowInfos.count {
+        if let rowIdx = rowIndex(atY: point.y, scrollOffset: scrollOffset, rowOffsets: rowOffsets, rowCount: rowInfos.count), rowIdx < rowInfos.count {
             onHoverRow?(rowIdx)
         } else {
             onHoverRow?(nil)
@@ -98,19 +105,17 @@ public final class DiffActionMarginView: NSView {
     }
 
     public override func draw(_ dirtyRect: NSRect) {
-        let lineHeight = DiffTheme.editorLineHeight
-
         // Left margin continues the text area; right margin continues the line-number gutter.
         let base = (side == .left) ? NSColor.textBackgroundColor : DiffTheme.gutterBackground
         base.setFill()
         dirtyRect.fill()
 
-        guard let rows = visibleRowRange(in: dirtyRect, scrollOffset: scrollOffset, rowCount: rowInfos.count) else { return }
+        guard let rows = visibleRowRange(in: dirtyRect, scrollOffset: scrollOffset, rowCount: rowInfos.count, rowOffsets: rowOffsets) else { return }
 
         for rowIdx in rows {
             let info = rowInfos[rowIdx]
-            let rowY = DiffTheme.editorTextInsetY + CGFloat(rowIdx) * lineHeight - scrollOffset
-            let rowRect = NSRect(x: 0, y: rowY, width: bounds.width, height: lineHeight)
+            let rowY = rowTopY(forRow: rowIdx, rowOffsets: rowOffsets) - scrollOffset
+            let rowRect = NSRect(x: 0, y: rowY, width: bounds.width, height: rowHeight(forRow: rowIdx, rowOffsets: rowOffsets))
 
             if info.kind == .spacer {
                 DiffTheme.drawSpacer(in: rowRect, dirtyRect: dirtyRect)

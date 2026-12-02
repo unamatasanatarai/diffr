@@ -9,6 +9,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     public private(set) var prevChangeBtn: ModernPillButton!
     public private(set) var nextChangeBtn: ModernPillButton!
     public private(set) var flipSidesBtn: ModernPillButton!
+    public private(set) var wordWrapCheckbox: ModernPillButton!
     public private(set) var invisiblesCheckbox: ModernPillButton!
     public private(set) var copyAllRightBtn: ModernPillButton!
     public private(set) var copyAllLeftBtn: ModernPillButton!
@@ -137,6 +138,17 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         )
         flipSidesBtn.toolTip = "Swap left and right pane contents (undoable)"
 
+        wordWrapCheckbox = ModernPillButton(
+            symbol: "arrow.turn.down.left",
+            accessibilityLabel: "Word wrap",
+            isToggle: true,
+            target: self,
+            action: #selector(toggleWordWrap(_:))
+        )
+        wordWrapCheckbox.accentTintWhenActive = true
+        wordWrapCheckbox.state = .on
+        wordWrapCheckbox.toolTip = "Wrap long lines in both panes (⌥⌘W)"
+
         invisiblesCheckbox = ModernPillButton(
             symbol: "paragraphsign",
             accessibilityLabel: "Show invisible characters",
@@ -151,7 +163,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         let navStack = NSStackView(views: [prevChangeBtn, nextChangeBtn])
         navStack.orientation = .horizontal
         navStack.spacing = 2.0
-        let toolStack = NSStackView(views: [flipSidesBtn, invisiblesCheckbox])
+        let toolStack = NSStackView(views: [flipSidesBtn, wordWrapCheckbox, invisiblesCheckbox])
         toolStack.orientation = .horizontal
         toolStack.spacing = 2.0
 
@@ -374,6 +386,15 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             self.refreshDocumentState()
             self.window?.makeFirstResponder(self.containerView.leftEditor.textView)
         }
+    }
+
+    @objc private func toggleWordWrap(_ sender: NSButton) {
+        diffCoordinator.setWordWrap(sender.state == .on)
+    }
+
+    @objc public func toggleWordWrapFromMenu(_ sender: Any?) {
+        wordWrapCheckbox.state = (wordWrapCheckbox.state == .on) ? .off : .on
+        diffCoordinator.setWordWrap(wordWrapCheckbox.state == .on)
     }
 
     @objc private func toggleInvisibles(_ sender: NSButton) {
@@ -662,6 +683,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         case #selector(saveBothPanes(_:)):
             return containerView.leftEditor.textStorage.length > 0 || containerView.rightEditor.textStorage.length > 0
                 || !documents.isEmpty
+        case #selector(toggleWordWrapFromMenu(_:)):
+            menuItem.state = wordWrapCheckbox.state
+            return true
         case #selector(toggleInvisiblesFromMenu(_:)):
             menuItem.state = invisiblesCheckbox.state
             return true

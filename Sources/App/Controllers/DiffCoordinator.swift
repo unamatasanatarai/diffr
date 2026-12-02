@@ -21,6 +21,8 @@ public final class DiffCoordinator: NSObject {
 
     public private(set) var activeHunkIndex: Int?
     private var hoveredHunkIndex: Int?
+    private var lastLayoutLeftWidth: CGFloat = -1
+    private var lastLayoutRightWidth: CGFloat = -1
 
     /// True when `diffResult` reflects exactly what is in both editors right now.
     public var isDiffCurrent: Bool { return computedGeneration == textGeneration }
@@ -45,7 +47,7 @@ public final class DiffCoordinator: NSObject {
                 self?.handleHoverAtRow(row)
             }
             editor.onLayout = { [weak self] in
-                self?.syncDocumentSizes()
+                self?.handleEditorLayout()
             }
         }
 
@@ -141,7 +143,7 @@ public final class DiffCoordinator: NSObject {
     }
 
     private func scrollToHunk(_ hunk: DiffHunk) {
-        let rowY = DiffTheme.editorTextInsetY + CGFloat(hunk.alignedRowRange.lowerBound) * DiffTheme.editorLineHeight
+        let rowY = rowTopY(forRow: hunk.alignedRowRange.lowerBound, rowOffsets: leftEditor.rowOffsets)
         let clip = leftEditor.scrollView.contentView
         let visibleHeight = clip.bounds.height
         let maxY = max(0, leftEditor.textView.frame.height - visibleHeight)
@@ -239,9 +241,8 @@ public final class DiffCoordinator: NSObject {
         let leftLineRanges = DiffEngine.lineRanges(in: leftEditor.textStorage.mutableString)
         let rightLineRanges = DiffEngine.lineRanges(in: rightEditor.textStorage.mutableString)
 
-        // Align real lines via paragraph spacing without modifying the actual text
-        applyParagraphSpacings(to: leftEditor, side: .left, alignedRows: result.alignedRows, lineRanges: leftLineRanges)
-        applyParagraphSpacings(to: rightEditor, side: .right, alignedRows: result.alignedRows, lineRanges: rightLineRanges)
+        // Align real lines via paragraph spacing (including wrapped line height matching)
+        applyRowLayout(leftLineRanges: leftLineRanges, rightLineRanges: rightLineRanges)
 
         let rowCount = result.alignedRows.count
         var leftKinds: [DiffLineKind] = []
@@ -326,23 +327,103 @@ public final class DiffCoordinator: NSObject {
         onDiffUpdated?(result)
     }
 
-    /// Gives both documents the same size so vertical and horizontal scrolling stay in lockstep.
+    private func handleEditorLayout() {
+        syncDocumentSizes()
+        guard isWordWrapEnabled, isDiffCurrent else { return }
+        let leftW = leftEditor.usableWrapWidth
+        let rightW = rightEditor.usableWrapWidth
+        if leftW != lastLayoutLeftWidth || rightW != lastLayoutRightWidth {
+            let leftLineRanges = DiffEngine.lineRanges(in: leftEditor.textStorage.mutableString)
+            let rightLineRanges = DiffEngine.lineRanges(in: rightEditor.textStorage.mutableString)
+            applyRowLayout(leftLineRanges: leftLineRanges, rightLineRanges: rightLineRanges)
+            refreshHunkHighlight()
+        }
+    }
+
+    private func applyRowLayout(leftLineRanges: [NSRange], rightLineRanges: [NSRange]) {
+        lastLayoutLeftWidth = leftEditor.usableWrapWidth
+        lastLayoutRightWidth = rightEditor.usableWrapWidth
+
+        let leftVisualCounts = leftLineRanges.map { leftEditor.visualLineCount(forLineRange: $0) }
+        let rightVisualCounts = rightLineRanges.map { rightEditor.visualLineCount(forLineRange: $0) }
+
+        var rowOffsets: [Int] = []
+        rowOffsets.reserveCapacity(diffResult.alignedRows.count + 1)
+        rowOffsets.append(0)
+
+        var leftIdx = 0
+        var rightIdx = 0
+        var leftLineRows: [Int] = []
+        var rightLineRows: [Int] = []
+        leftLineRows.reserveCapacity(leftLineRanges.count)
+        rightLineRows.reserveCapacity(rightLineRanges.count)
+
+        var totalVisual = 0
+        for (rowIdx, row) in diffResult.alignedRows.enumerated() {
+            let leftVisual: Int
+            if row.leftKind != .spacer {
+                leftLineRows.append(rowIdx)
+                leftVisual = leftIdx < leftVisualCounts.count ? leftVisualCounts[leftIdx] : 1
+                leftIdx += 1
+            } else {
+                leftVisual = 1
+            }
+            let rightVisual: Int
+            if row.rightKind != .spacer {
+                rightLineRows.append(rowIdx)
+                rightVisual = rightIdx < rightVisualCounts.count ? rightVisualCounts[rightIdx] : 1
+                rightIdx += 1
+            } else {
+                rightVisual = 1
+            }
+            totalVisual += max(leftVisual, rightVisual, 1)
+            rowOffsets.append(totalVisual)
+        }
+
+        leftEditor.setRowOffsets(rowOffsets)
+        rightEditor.setRowOffsets(rowOffsets)
+
+        applyParagraphSpacings(
+            to: leftEditor,
+            lineRanges: leftLineRanges,
+            lineRows: leftLineRows,
+            visualCounts: leftVisualCounts,
+            rowOffsets: rowOffsets
+        )
+        applyParagraphSpacings(
+            to: rightEditor,
+            lineRanges: rightLineRanges,
+            lineRows: rightLineRows,
+            visualCounts: rightVisualCounts,
+            rowOffsets: rowOffsets
+        )
+        syncDocumentSizes()
+    }
+
+    /// Gives both documents the same height (and width when unwrapped) so scrolling stays in lockstep.
     public func syncDocumentSizes() {
         let rows = diffResult.alignedRows.count
         let leftSize = leftEditor.naturalDocumentSize(rowCount: rows)
         let rightSize = rightEditor.naturalDocumentSize(rowCount: rows)
-        let common = NSSize(width: max(leftSize.width, rightSize.width), height: max(leftSize.height, rightSize.height))
-        leftEditor.setDocumentSize(common)
-        rightEditor.setDocumentSize(common)
+        let commonHeight = max(leftSize.height, rightSize.height)
+        if leftEditor.isWordWrapEnabled || rightEditor.isWordWrapEnabled {
+            leftEditor.setDocumentSize(NSSize(width: leftSize.width, height: commonHeight))
+            rightEditor.setDocumentSize(NSSize(width: rightSize.width, height: commonHeight))
+        } else {
+            let common = NSSize(width: max(leftSize.width, rightSize.width), height: commonHeight)
+            leftEditor.setDocumentSize(common)
+            rightEditor.setDocumentSize(common)
+        }
     }
 
     /// Inserts spacer gaps above lines via `paragraphSpacingBefore`. Only lines whose spacing
     /// actually changed are touched, so typing in a large file does not re-layout the whole document.
     private func applyParagraphSpacings(
         to editor: DiffEditorView,
-        side: EditorSide,
-        alignedRows: [AlignedDiffRow],
-        lineRanges: [NSRange]
+        lineRanges: [NSRange],
+        lineRows: [Int],
+        visualCounts: [Int],
+        rowOffsets: [Int]
     ) {
         let storage = editor.textStorage
         guard storage.length > 0 else {
@@ -350,31 +431,31 @@ public final class DiffCoordinator: NSObject {
             return
         }
 
-        var spacersBeforeLine: [Int] = []
-        spacersBeforeLine.reserveCapacity(lineRanges.count)
-        var pendingSpacers = 0
-        for row in alignedRows {
-            let kind = (side == .left) ? row.leftKind : row.rightKind
-            if kind == .spacer {
-                pendingSpacers += 1
-            } else {
-                spacersBeforeLine.append(pendingSpacers)
-                pendingSpacers = 0
-            }
-        }
-
         // TextKit ignores spacing before the first paragraph: offset it via the container inset.
-        editor.setLeadingSpacerRows(spacersBeforeLine.first ?? 0)
+        let leadingRows = lineRows.first.flatMap { $0 < rowOffsets.count ? rowOffsets[$0] : $0 } ?? 0
+        editor.setLeadingSpacerRows(leadingRows)
 
         let lineHeight = DiffTheme.editorLineHeight
+        let expectedBreakMode: NSLineBreakMode = editor.isWordWrapEnabled ? .byWordWrapping : .byClipping
         var isEditing = false
         for (i, range) in lineRanges.enumerated() where range.length > 0 {
-            let spacers = (i > 0 && i < spacersBeforeLine.count) ? spacersBeforeLine[i] : 0
-            let wanted = CGFloat(spacers) * lineHeight
+            let wantedRows: Int
+            if i > 0 && i < lineRows.count {
+                let prevRow = lineRows[i - 1]
+                let prevVisual = (i - 1) < visualCounts.count ? visualCounts[i - 1] : 1
+                let naturalEnd = (prevRow < rowOffsets.count ? rowOffsets[prevRow] : prevRow) + prevVisual
+                let curRow = lineRows[i]
+                let desiredStart = curRow < rowOffsets.count ? rowOffsets[curRow] : curRow
+                wantedRows = max(0, desiredStart - naturalEnd)
+            } else {
+                wantedRows = 0
+            }
+            let wanted = CGFloat(wantedRows) * lineHeight
             if let current = storage.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle,
                current.paragraphSpacingBefore == wanted,
                current.minimumLineHeight == lineHeight,
-               current.maximumLineHeight == lineHeight {
+               current.maximumLineHeight == lineHeight,
+               current.lineBreakMode == expectedBreakMode {
                 continue
             }
             if !isEditing {
@@ -494,6 +575,25 @@ public final class DiffCoordinator: NSObject {
         editor.replaceText(with: text, actionName: "Open File")
         activeHunkIndex = nil
         recalculateDiff()
+    }
+
+    public var isWordWrapEnabled: Bool {
+        return leftEditor.isWordWrapEnabled && rightEditor.isWordWrapEnabled
+    }
+
+    public func setWordWrap(_ enabled: Bool) {
+        leftEditor.isWordWrapEnabled = enabled
+        rightEditor.isWordWrapEnabled = enabled
+        if isDiffCurrent {
+            let leftLineRanges = DiffEngine.lineRanges(in: leftEditor.textStorage.mutableString)
+            let rightLineRanges = DiffEngine.lineRanges(in: rightEditor.textStorage.mutableString)
+            applyRowLayout(leftLineRanges: leftLineRanges, rightLineRanges: rightLineRanges)
+            leftEditor.textView.needsDisplay = true
+            rightEditor.textView.needsDisplay = true
+            refreshHunkHighlight()
+        } else {
+            recalculateDiff()
+        }
     }
 
     public func setShowsInvisibles(_ shows: Bool) {

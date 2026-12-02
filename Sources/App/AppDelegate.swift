@@ -151,6 +151,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // 4. View Menu
         let viewMenu = NSMenu(title: "View")
+        viewMenu.addItem(item("Word Wrap", #selector(MainWindowController.toggleWordWrapFromMenu(_:)), "w", [.command, .option]))
         viewMenu.addItem(item("Show Invisibles", #selector(MainWindowController.toggleInvisiblesFromMenu(_:)), "i", [.command, .shift]))
         addSubmenu(viewMenu, to: mainMenu)
 
