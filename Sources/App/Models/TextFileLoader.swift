@@ -100,11 +100,11 @@ public enum TextFileLoader {
 
         // UTF-16 files carry a BOM and legitimately contain NUL bytes.
         let head = [UInt8](data.prefix(2))
-        for encoding in [TextFileEncoding.utf16LittleEndianBOM, .utf16BigEndianBOM] where head == encoding.bom {
-            if let text = String(data: data.dropFirst(2), encoding: encoding.stringEncoding) {
-                return (text, encoding)
+        if let encoding = [TextFileEncoding.utf16LittleEndianBOM, .utf16BigEndianBOM].first(where: { $0.bom == head }) {
+            guard let text = String(data: data.dropFirst(2), encoding: encoding.stringEncoding) else {
+                throw TextFileLoadError.undecodable
             }
-            throw TextFileLoadError.undecodable
+            return (text, encoding)
         }
 
         // NUL bytes in the first 64 KB: treat as binary rather than showing garbage.
@@ -114,11 +114,8 @@ public enum TextFileLoader {
 
         // A UTF-8 BOM is kept on purpose: it is a real byte difference between files,
         // shown as a highlighted change (and as "¦" with invisibles on).
-        if let text = String(data: data, encoding: .utf8) {
-            return (text, .utf8)
-        }
-        // Common legacy encodings; Windows-1252 is a superset of Latin-1 for printable text.
-        for encoding in [TextFileEncoding.windowsCP1252, .isoLatin1, .macOSRoman] {
+        // Then common legacy encodings; Windows-1252 is a superset of Latin-1 for printable text.
+        for encoding in [TextFileEncoding.utf8, .windowsCP1252, .isoLatin1, .macOSRoman] {
             if let text = String(data: data, encoding: encoding.stringEncoding) { return (text, encoding) }
         }
         throw TextFileLoadError.undecodable

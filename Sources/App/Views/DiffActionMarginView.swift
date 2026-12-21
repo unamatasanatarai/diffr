@@ -113,19 +113,24 @@ public final class DiffActionMarginView: NSView {
         guard let rows = visibleRowRange(in: dirtyRect, scrollOffset: scrollOffset, rowCount: rowInfos.count, rowOffsets: rowOffsets) else { return }
 
         for rowIdx in rows {
-            let info = rowInfos[rowIdx]
             let rowY = rowTopY(forRow: rowIdx, rowOffsets: rowOffsets) - scrollOffset
             let rowRect = NSRect(x: 0, y: rowY, width: bounds.width, height: rowHeight(forRow: rowIdx, rowOffsets: rowOffsets))
+            drawRow(kind: rowInfos[rowIdx].kind, in: rowRect, dirtyRect: dirtyRect)
+        }
+    }
 
-            if info.kind == .spacer {
-                DiffTheme.drawSpacer(in: rowRect, dirtyRect: dirtyRect)
-            } else if info.kind == .deletion && side == .left {
-                DiffTheme.deletionBackground.setFill()
-                rowRect.intersection(dirtyRect).fill()
-            } else if info.kind == .addition && side == .right {
-                DiffTheme.additionGutterBackground.setFill()
-                rowRect.intersection(dirtyRect).fill()
-            }
+    private func drawRow(kind: DiffLineKind, in rowRect: NSRect, dirtyRect: NSRect) {
+        switch (kind, side) {
+        case (.spacer, _):
+            DiffTheme.drawSpacer(in: rowRect, dirtyRect: dirtyRect)
+        case (.deletion, .left):
+            DiffTheme.deletionBackground.setFill()
+            rowRect.intersection(dirtyRect).fill()
+        case (.addition, .right):
+            DiffTheme.additionGutterBackground.setFill()
+            rowRect.intersection(dirtyRect).fill()
+        default:
+            break
         }
     }
 }

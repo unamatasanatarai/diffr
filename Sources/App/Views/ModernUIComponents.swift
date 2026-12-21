@@ -8,8 +8,8 @@ import AppKit
 public final class ModernPillButton: NSButton {
     public var isToggle: Bool = false
     public var accentTintWhenActive: Bool = false
-    private var isHovered: Bool = false
-    private var isPressed: Bool = false
+    var isHovered: Bool = false
+    var isPressed: Bool = false
     private var trackingArea: NSTrackingArea?
 
     public static let symbolPointSize: CGFloat = 15.0
@@ -137,37 +137,29 @@ public final class ModernPillButton: NSButton {
         return DiffTheme.cgColor(color, for: self)
     }
 
+    /// Background plate and glyph tint for the current enabled / toggle / hover / press state.
+    func stateColors(isDark: Bool) -> (fill: NSColor, tint: NSColor) {
+        guard isEnabled else {
+            return (.clear, Self.label(light: 0.20, dark: 0.22, isDark: isDark))
+        }
+        if isPressed { return (Self.label(light: 0.11, dark: 0.16, isDark: isDark), .labelColor) }
+        if isHovered { return (Self.label(light: 0.06, dark: 0.09, isDark: isDark), .labelColor) }
+        // "On" is signalled by a brighter glyph alone (full-strength label color); only hover/press add the plate.
+        let showsActiveTint = state == .on && isToggle && accentTintWhenActive
+        return (.clear, showsActiveTint ? .labelColor : .secondaryLabelColor)
+    }
+
+    private static func label(light: CGFloat, dark: CGFloat, isDark: Bool) -> NSColor {
+        return NSColor.labelColor.withAlphaComponent(isDark ? dark : light)
+    }
+
     public func updateColors(animated: Bool = true) {
         let isDark = (effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
-        let isActive = (state == .on && isToggle)
-
-        let fill: NSColor
-        let tint: NSColor
-        if !isEnabled {
-            fill = .clear
-            tint = NSColor.labelColor.withAlphaComponent(isDark ? 0.22 : 0.20)
-        } else if isActive && accentTintWhenActive {
-            // "On" is signalled by a brighter glyph alone; only hover/press add the neutral plate.
-            fill = isPressed
-                ? NSColor.labelColor.withAlphaComponent(isDark ? 0.16 : 0.11)
-                : (isHovered ? NSColor.labelColor.withAlphaComponent(isDark ? 0.09 : 0.06) : .clear)
-            // Full-strength label color: white in Dark Mode, near-black in Light Mode.
-            tint = NSColor.labelColor
-        } else if isPressed {
-            fill = NSColor.labelColor.withAlphaComponent(isDark ? 0.16 : 0.11)
-            tint = NSColor.labelColor
-        } else if isHovered {
-            fill = NSColor.labelColor.withAlphaComponent(isDark ? 0.09 : 0.06)
-            tint = NSColor.labelColor
-        } else {
-            fill = .clear
-            tint = NSColor.secondaryLabelColor
-        }
-
-        contentTintColor = tint
+        let colors = stateColors(isDark: isDark)
+        contentTintColor = colors.tint
         alphaValue = 1.0
 
-        let newColor = cg(fill)
+        let newColor = cg(colors.fill)
         if animated, let layer = layer, window != nil {
             let anim = CABasicAnimation(keyPath: "backgroundColor")
             anim.fromValue = layer.presentation()?.backgroundColor ?? layer.backgroundColor

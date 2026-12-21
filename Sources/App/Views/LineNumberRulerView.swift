@@ -18,20 +18,24 @@ func alignedRowIndex(forVisualRow visualRow: Int, rowOffsets: [Int], rowCount: I
     guard rowOffsets.count == rowCount + 1 else {
         return visualRow < rowCount ? visualRow : nil
     }
-    guard visualRow >= 0, let total = rowOffsets.last, visualRow < total else { return nil }
-    // Upper bound binary search: first index i where rowOffsets[i] > visualRow, then i - 1.
+    guard visualRow >= 0, visualRow < rowOffsets[rowCount] else { return nil }
+    let row = lastIndex(in: rowOffsets, notAbove: visualRow)
+    return (0..<rowCount).contains(row) ? row : nil
+}
+
+/// Index of the last element `<= value` in the ascending array `sorted`, or -1 if there is none.
+func lastIndex(in sorted: [Int], notAbove value: Int) -> Int {
     var lo = 0
-    var hi = rowOffsets.count
+    var hi = sorted.count
     while lo < hi {
         let mid = lo + (hi - lo) / 2
-        if rowOffsets[mid] <= visualRow {
+        if sorted[mid] <= value {
             lo = mid + 1
         } else {
             hi = mid
         }
     }
-    let row = lo - 1
-    return (row >= 0 && row < rowCount) ? row : nil
+    return lo - 1
 }
 
 func rowTopY(forRow row: Int, rowOffsets: [Int], originY: CGFloat = DiffTheme.editorTextInsetY) -> CGFloat {
@@ -55,14 +59,18 @@ func visibleRowRange(in rect: NSRect, scrollOffset: CGFloat, rowCount: Int, rowO
     let lastVisual = max(firstVisual, Int(ceil((rect.maxY - base) / lineHeight)))
 
     if rowOffsets.count == rowCount + 1 {
-        guard let total = rowOffsets.last, firstVisual < total else { return nil }
-        let first = alignedRowIndex(forVisualRow: firstVisual, rowOffsets: rowOffsets, rowCount: rowCount) ?? 0
-        let last = alignedRowIndex(forVisualRow: min(lastVisual, total - 1), rowOffsets: rowOffsets, rowCount: rowCount) ?? (rowCount - 1)
-        return first <= last ? first...last : nil
+        return visibleAlignedRows(firstVisual: firstVisual, lastVisual: lastVisual, rowOffsets: rowOffsets, rowCount: rowCount)
     }
-
-    let first = max(0, firstVisual)
     let last = min(rowCount - 1, lastVisual)
+    return firstVisual <= last ? firstVisual...last : nil
+}
+
+/// Aligned rows covering visual rows `firstVisual...lastVisual` (`rowOffsets` has `rowCount + 1` entries).
+private func visibleAlignedRows(firstVisual: Int, lastVisual: Int, rowOffsets: [Int], rowCount: Int) -> ClosedRange<Int>? {
+    let total = rowOffsets[rowCount]
+    guard firstVisual < total else { return nil }
+    let first = alignedRowIndex(forVisualRow: firstVisual, rowOffsets: rowOffsets, rowCount: rowCount) ?? 0
+    let last = alignedRowIndex(forVisualRow: min(lastVisual, total - 1), rowOffsets: rowOffsets, rowCount: rowCount) ?? (rowCount - 1)
     return first <= last ? first...last : nil
 }
 
@@ -206,8 +214,6 @@ public final class LineNumberRulerView: NSView {
     }
 
     public override func draw(_ dirtyRect: NSRect) {
-        let lineHeight = DiffTheme.editorLineHeight
-
         DiffTheme.gutterBackground.setFill()
         dirtyRect.fill()
 
@@ -219,50 +225,53 @@ public final class LineNumberRulerView: NSView {
         let activeOffsets = rowInfos.isEmpty ? [] : rowOffsets
         guard let rows = visibleRowRange(in: dirtyRect, scrollOffset: scrollOffset, rowCount: displayInfos.count, rowOffsets: activeOffsets) else { return }
 
+        for rowIdx in rows {
+            let rowY = rowTopY(forRow: rowIdx, rowOffsets: activeOffsets) - scrollOffset
+            let height = rowHeight(forRow: rowIdx, rowOffsets: activeOffsets)
+            drawRow(displayInfos[rowIdx], in: NSRect(x: 0, y: rowY, width: bounds.width - 1, height: height), dirtyRect: dirtyRect)
+        }
+    }
+
+    /// "-" / "+" marker and its color when `kind` is a change shown on this side.
+    private func changeIndicator(for kind: DiffLineKind) -> (glyph: NSString, color: NSColor, background: NSColor)? {
+        switch (kind, side) {
+        case (.deletion, .left):
+            return ("-", DiffTheme.deletionIndicatorColor, DiffTheme.deletionGutterBackground)
+        case (.addition, .right):
+            return ("+", DiffTheme.additionIndicatorColor, DiffTheme.additionGutterBackground)
+        default:
+            return nil
+        }
+    }
+
+    private func drawRow(_ info: RulerRowInfo, in rowRect: NSRect, dirtyRect: NSRect) {
+        guard info.kind != .spacer else {
+            DiffTheme.drawSpacer(in: rowRect, dirtyRect: dirtyRect)
+            return
+        }
+        let indicator = changeIndicator(for: info.kind)
+        if let indicator = indicator {
+            indicator.background.setFill()
+            rowRect.fill()
+        }
+
         // Layout within bounds.width:
         // [leftMargin] [num right-aligned to numRightX] [gap] [indicator at indicatorX] [rightMargin] [1px border]
         let numRightX = bounds.width - Self.rightMargin - Self.indicatorWidth - Self.gap
-        let indicatorX = numRightX + Self.gap
+        let lineHeight = DiffTheme.editorLineHeight
+        if let num = info.lineNumber {
+            let numStr = "\(num)" as NSString
+            let numSize = numStr.size(withAttributes: Self.lineNumberAttrs)
+            let numY = rowRect.origin.y + (lineHeight - numSize.height) / 2
+            let numX = max(Self.leftMargin, numRightX - numSize.width)
+            numStr.draw(at: NSPoint(x: numX, y: numY), withAttributes: Self.lineNumberAttrs)
+        }
 
-        for rowIdx in rows {
-            let info = displayInfos[rowIdx]
-            let rowY = rowTopY(forRow: rowIdx, rowOffsets: activeOffsets) - scrollOffset
-            let height = rowHeight(forRow: rowIdx, rowOffsets: activeOffsets)
-            let rowRect = NSRect(x: 0, y: rowY, width: bounds.width - 1, height: height)
-
-            if info.kind == .spacer {
-                DiffTheme.drawSpacer(in: rowRect, dirtyRect: dirtyRect)
-                continue
-            } else if info.kind == .deletion && side == .left {
-                DiffTheme.deletionGutterBackground.setFill()
-                rowRect.fill()
-            } else if info.kind == .addition && side == .right {
-                DiffTheme.additionGutterBackground.setFill()
-                rowRect.fill()
-            }
-
-            if let num = info.lineNumber {
-                let numStr = "\(num)" as NSString
-                let numSize = numStr.size(withAttributes: Self.lineNumberAttrs)
-                let numY = rowRect.origin.y + (lineHeight - numSize.height) / 2
-                let numX = max(Self.leftMargin, numRightX - numSize.width)
-                numStr.draw(at: NSPoint(x: numX, y: numY), withAttributes: Self.lineNumberAttrs)
-            }
-
-            let indicator: (NSString, NSColor)?
-            if info.kind == .deletion && side == .left {
-                indicator = ("-", DiffTheme.deletionIndicatorColor)
-            } else if info.kind == .addition && side == .right {
-                indicator = ("+", DiffTheme.additionIndicatorColor)
-            } else {
-                indicator = nil
-            }
-            if let (glyph, color) = indicator {
-                let attrs: [NSAttributedString.Key: Any] = [.font: Self.indicatorFont, .foregroundColor: color]
-                let size = glyph.size(withAttributes: attrs)
-                let glyphX = indicatorX + (Self.indicatorWidth - size.width) / 2
-                glyph.draw(at: NSPoint(x: glyphX, y: rowRect.origin.y + (lineHeight - size.height) / 2), withAttributes: attrs)
-            }
+        if let indicator = indicator {
+            let attrs: [NSAttributedString.Key: Any] = [.font: Self.indicatorFont, .foregroundColor: indicator.color]
+            let size = indicator.glyph.size(withAttributes: attrs)
+            let glyphX = numRightX + Self.gap + (Self.indicatorWidth - size.width) / 2
+            indicator.glyph.draw(at: NSPoint(x: glyphX, y: rowRect.origin.y + (lineHeight - size.height) / 2), withAttributes: attrs)
         }
     }
 }

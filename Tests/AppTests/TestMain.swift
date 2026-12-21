@@ -59,6 +59,12 @@ struct TestMain {
         print("\n--- File Save & Unsaved Changes Suite ---")
         SaveTests.run(testRunner: runTest)
 
+        print("\n--- View Rendering Suite ---")
+        ViewRenderingTests.run(testRunner: runTest)
+
+        print("\n--- Window Actions Suite ---")
+        WindowActionTests.run(testRunner: runTest)
+
         let totalElapsedMs = (CFAbsoluteTimeGetCurrent() - totalStart) * 1000.0
 
         print("\n--------------------------------------------------")

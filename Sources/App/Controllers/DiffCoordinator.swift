@@ -244,62 +244,19 @@ public final class DiffCoordinator: NSObject {
         // Align real lines via paragraph spacing (including wrapped line height matching)
         applyRowLayout(leftLineRanges: leftLineRanges, rightLineRanges: rightLineRanges)
 
-        let rowCount = result.alignedRows.count
-        var leftKinds: [DiffLineKind] = []
-        var rightKinds: [DiffLineKind] = []
-        var leftCharRanges: [NSRange] = []
-        var rightCharRanges: [NSRange] = []
-        var leftWordMap: [Int: [WordHighlightSpan]] = [:]
-        var rightWordMap: [Int: [WordHighlightSpan]] = [:]
-        var leftRowInfos: [RulerRowInfo] = []
-        var rightRowInfos: [RulerRowInfo] = []
-        leftKinds.reserveCapacity(rowCount)
-        rightKinds.reserveCapacity(rowCount)
-        leftCharRanges.reserveCapacity(rowCount)
-        rightCharRanges.reserveCapacity(rowCount)
-        leftRowInfos.reserveCapacity(rowCount)
-        rightRowInfos.reserveCapacity(rowCount)
+        let left = Self.sideRows(of: result.alignedRows, side: .left, lineRanges: leftLineRanges)
+        let right = Self.sideRows(of: result.alignedRows, side: .right, lineRanges: rightLineRanges)
 
-        let notFound = NSRange(location: NSNotFound, length: 0)
-        var leftRealLineIdx = 0
-        var rightRealLineIdx = 0
+        leftEditor.layoutManager.lineKinds = left.kinds
+        leftEditor.layoutManager.lineCharacterRanges = left.charRanges
+        leftEditor.layoutManager.lineWordHighlights = left.words
 
-        for (rowIdx, row) in result.alignedRows.enumerated() {
-            leftKinds.append(row.leftKind)
-            rightKinds.append(row.rightKind)
+        rightEditor.layoutManager.lineKinds = right.kinds
+        rightEditor.layoutManager.lineCharacterRanges = right.charRanges
+        rightEditor.layoutManager.lineWordHighlights = right.words
 
-            if row.leftKind != .spacer {
-                leftCharRanges.append(leftRealLineIdx < leftLineRanges.count ? leftLineRanges[leftRealLineIdx] : notFound)
-                if !row.leftWordHighlights.isEmpty {
-                    leftWordMap[rowIdx] = row.leftWordHighlights
-                }
-                leftRealLineIdx += 1
-            } else {
-                leftCharRanges.append(notFound)
-            }
-
-            if row.rightKind != .spacer {
-                rightCharRanges.append(rightRealLineIdx < rightLineRanges.count ? rightLineRanges[rightRealLineIdx] : notFound)
-                if !row.rightWordHighlights.isEmpty {
-                    rightWordMap[rowIdx] = row.rightWordHighlights
-                }
-                rightRealLineIdx += 1
-            } else {
-                rightCharRanges.append(notFound)
-            }
-
-            leftRowInfos.append(RulerRowInfo(lineNumber: row.leftLineNumber, kind: row.leftKind, hunkIndex: row.hunkIndex))
-            rightRowInfos.append(RulerRowInfo(lineNumber: row.rightLineNumber, kind: row.rightKind, hunkIndex: row.hunkIndex))
-        }
-
-        leftEditor.layoutManager.lineKinds = leftKinds
-        leftEditor.layoutManager.lineCharacterRanges = leftCharRanges
-        leftEditor.layoutManager.lineWordHighlights = leftWordMap
-
-        rightEditor.layoutManager.lineKinds = rightKinds
-        rightEditor.layoutManager.lineCharacterRanges = rightCharRanges
-        rightEditor.layoutManager.lineWordHighlights = rightWordMap
-
+        let leftRowInfos = left.infos
+        let rightRowInfos = right.infos
         leftEditor.gutterView.rowInfos = leftRowInfos
         leftEditor.actionMarginView?.rowInfos = leftRowInfos
         rightEditor.gutterView.rowInfos = rightRowInfos
@@ -325,6 +282,42 @@ public final class DiffCoordinator: NSObject {
         refreshHunkHighlight()
 
         onDiffUpdated?(result)
+    }
+
+    /// One side of the aligned rows: row kinds, character ranges (`NSNotFound` for spacers),
+    /// word highlights by row, and gutter infos.
+    private static func sideRows(
+        of rows: [AlignedDiffRow],
+        side: EditorSide,
+        lineRanges: [NSRange]
+    ) -> (kinds: [DiffLineKind], charRanges: [NSRange], words: [Int: [WordHighlightSpan]], infos: [RulerRowInfo]) {
+        var kinds: [DiffLineKind] = []
+        var charRanges: [NSRange] = []
+        var words: [Int: [WordHighlightSpan]] = [:]
+        var infos: [RulerRowInfo] = []
+        kinds.reserveCapacity(rows.count)
+        charRanges.reserveCapacity(rows.count)
+        infos.reserveCapacity(rows.count)
+
+        let notFound = NSRange(location: NSNotFound, length: 0)
+        var realLineIdx = 0
+        for (rowIdx, row) in rows.enumerated() {
+            let (lineNumber, kind, highlights) = side == .left
+                ? (row.leftLineNumber, row.leftKind, row.leftWordHighlights)
+                : (row.rightLineNumber, row.rightKind, row.rightWordHighlights)
+            kinds.append(kind)
+            infos.append(RulerRowInfo(lineNumber: lineNumber, kind: kind, hunkIndex: row.hunkIndex))
+            guard kind != .spacer else {
+                charRanges.append(notFound)
+                continue
+            }
+            charRanges.append(realLineIdx < lineRanges.count ? lineRanges[realLineIdx] : notFound)
+            if !highlights.isEmpty {
+                words[rowIdx] = highlights
+            }
+            realLineIdx += 1
+        }
+        return (kinds, charRanges, words, infos)
     }
 
     private func handleEditorLayout() {
@@ -432,32 +425,13 @@ public final class DiffCoordinator: NSObject {
         }
 
         // TextKit ignores spacing before the first paragraph: offset it via the container inset.
-        let leadingRows = lineRows.first.flatMap { $0 < rowOffsets.count ? rowOffsets[$0] : $0 } ?? 0
-        editor.setLeadingSpacerRows(leadingRows)
+        editor.setLeadingSpacerRows(lineRows.first.map { Self.visualStart(ofRow: $0, rowOffsets: rowOffsets) } ?? 0)
 
-        let lineHeight = DiffTheme.editorLineHeight
-        let expectedBreakMode: NSLineBreakMode = editor.isWordWrapEnabled ? .byWordWrapping : .byClipping
         var isEditing = false
         for (i, range) in lineRanges.enumerated() where range.length > 0 {
-            let wantedRows: Int
-            if i > 0 && i < lineRows.count {
-                let prevRow = lineRows[i - 1]
-                let prevVisual = (i - 1) < visualCounts.count ? visualCounts[i - 1] : 1
-                let naturalEnd = (prevRow < rowOffsets.count ? rowOffsets[prevRow] : prevRow) + prevVisual
-                let curRow = lineRows[i]
-                let desiredStart = curRow < rowOffsets.count ? rowOffsets[curRow] : curRow
-                wantedRows = max(0, desiredStart - naturalEnd)
-            } else {
-                wantedRows = 0
-            }
-            let wanted = CGFloat(wantedRows) * lineHeight
-            if let current = storage.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle,
-               current.paragraphSpacingBefore == wanted,
-               current.minimumLineHeight == lineHeight,
-               current.maximumLineHeight == lineHeight,
-               current.lineBreakMode == expectedBreakMode {
-                continue
-            }
+            let rows = Self.spacingRows(beforeLine: i, lineRows: lineRows, visualCounts: visualCounts, rowOffsets: rowOffsets)
+            let wanted = CGFloat(rows) * DiffTheme.editorLineHeight
+            guard !Self.hasEditorParagraphStyle(storage, at: range.location, spacingBefore: wanted, in: editor) else { continue }
             if !isEditing {
                 storage.beginEditing()
                 isEditing = true
@@ -467,6 +441,32 @@ public final class DiffCoordinator: NSObject {
         if isEditing {
             storage.endEditing()
         }
+    }
+
+    /// First visual line of aligned row `row` (rows past the offsets count one visual line each).
+    private static func visualStart(ofRow row: Int, rowOffsets: [Int]) -> Int {
+        return row < rowOffsets.count ? rowOffsets[row] : row
+    }
+
+    /// Blank visual rows needed before real line `i` so it starts on its aligned row.
+    private static func spacingRows(beforeLine i: Int, lineRows: [Int], visualCounts: [Int], rowOffsets: [Int]) -> Int {
+        guard i > 0 && i < lineRows.count else { return 0 }
+        let prevVisual = (i - 1) < visualCounts.count ? visualCounts[i - 1] : 1
+        let naturalEnd = visualStart(ofRow: lineRows[i - 1], rowOffsets: rowOffsets) + prevVisual
+        return max(0, visualStart(ofRow: lineRows[i], rowOffsets: rowOffsets) - naturalEnd)
+    }
+
+    /// The paragraph at `location` already has the editor's style with `spacingBefore`.
+    private static func hasEditorParagraphStyle(_ storage: NSTextStorage, at location: Int, spacingBefore: CGFloat, in editor: DiffEditorView) -> Bool {
+        guard let current = storage.attribute(.paragraphStyle, at: location, effectiveRange: nil) as? NSParagraphStyle else {
+            return false
+        }
+        let lineHeight = DiffTheme.editorLineHeight
+        let breakMode: NSLineBreakMode = editor.isWordWrapEnabled ? .byWordWrapping : .byClipping
+        return current.paragraphSpacingBefore == spacingBefore
+            && current.minimumLineHeight == lineHeight
+            && current.maximumLineHeight == lineHeight
+            && current.lineBreakMode == breakMode
     }
 
     // MARK: - Copying changes

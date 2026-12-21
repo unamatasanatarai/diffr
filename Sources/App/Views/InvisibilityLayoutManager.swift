@@ -55,7 +55,6 @@ public final class InvisibilityLayoutManager: NSLayoutManager, NSLayoutManagerDe
     ///   - rowOriginY: y of aligned row 0 in view coordinates (the fixed row grid).
     ///   - containerOrigin: text container origin, for converting glyph rects to view coordinates.
     public func drawDiffBackground(in dirtyRect: NSRect, rowOriginY: CGFloat, containerOrigin origin: NSPoint, viewWidth: CGFloat) {
-        let lineHeight = DiffTheme.editorLineHeight
         guard let rows = visibleRowRange(
             in: dirtyRect,
             scrollOffset: DiffTheme.editorTextInsetY - rowOriginY,
@@ -64,121 +63,130 @@ public final class InvisibilityLayoutManager: NSLayoutManager, NSLayoutManagerDe
         ) else { return }
 
         let fillWidth = max(viewWidth, dirtyRect.maxX)
-
-        for rowIdx in rows {
-            let kind = lineKinds[rowIdx]
-            guard kind != .unchanged else { continue }
-
+        for rowIdx in rows where lineKinds[rowIdx] != .unchanged {
             let lineRect = NSRect(
                 x: 0,
                 y: rowTopY(forRow: rowIdx, rowOffsets: rowOffsets, originY: rowOriginY),
                 width: fillWidth,
                 height: rowHeight(forRow: rowIdx, rowOffsets: rowOffsets)
             )
+            drawChangedRow(rowIdx, in: lineRect, dirtyRect: dirtyRect, containerOrigin: origin)
+        }
+    }
 
-            if kind == .spacer {
-                DiffTheme.drawSpacer(in: lineRect, dirtyRect: dirtyRect)
-                continue
+    private func drawChangedRow(_ rowIdx: Int, in lineRect: NSRect, dirtyRect: NSRect, containerOrigin origin: NSPoint) {
+        let kind = lineKinds[rowIdx]
+        guard kind != .spacer else {
+            DiffTheme.drawSpacer(in: lineRect, dirtyRect: dirtyRect)
+            return
+        }
+        let isAddition = kind == .addition
+        (isAddition ? DiffTheme.additionBackground : DiffTheme.deletionBackground).setFill()
+        lineRect.intersection(dirtyRect).fill()
+
+        (isAddition ? DiffTheme.additionBorder : DiffTheme.deletionBorder).setFill()
+        NSRect(x: 0, y: lineRect.origin.y, width: 3, height: lineRect.height).fill()
+
+        (isAddition ? DiffTheme.additionWordHighlight : DiffTheme.deletionWordHighlight).setFill()
+        drawWordHighlights(ofRow: rowIdx, containerOrigin: origin)
+    }
+
+    /// Word-level highlights inside a modified line, in the current fill color.
+    private func drawWordHighlights(ofRow rowIdx: Int, containerOrigin origin: NSPoint) {
+        guard let words = lineWordHighlights[rowIdx], let range = characterRange(ofRow: rowIdx) else { return }
+        let storageLength = textStorage?.length ?? 0
+        for wordSpan in words {
+            let absolute = NSRange(location: range.location + wordSpan.range.location, length: wordSpan.range.length)
+            if NSMaxRange(absolute) <= storageLength {
+                fillWordHighlight(characterRange: absolute, containerOrigin: origin)
             }
+        }
+    }
 
-            let bgColor = (kind == .addition) ? DiffTheme.additionBackground : DiffTheme.deletionBackground
-            bgColor.setFill()
-            lineRect.intersection(dirtyRect).fill()
+    /// Character range of aligned row `rowIdx` in the text storage, or nil for spacer / unknown rows.
+    private func characterRange(ofRow rowIdx: Int) -> NSRange? {
+        guard rowIdx < lineCharacterRanges.count else { return nil }
+        let range = lineCharacterRanges[rowIdx]
+        return range.location == NSNotFound ? nil : range
+    }
 
-            let borderColor = (kind == .addition) ? DiffTheme.additionBorder : DiffTheme.deletionBorder
-            borderColor.setFill()
-            NSRect(x: 0, y: lineRect.origin.y, width: 3, height: lineRect.height).fill()
-
-            // Word-level highlights inside modified lines
-            if let words = lineWordHighlights[rowIdx],
-               rowIdx < lineCharacterRanges.count,
-               lineCharacterRanges[rowIdx].location != NSNotFound,
-               let container = textContainers.first {
-                let range = lineCharacterRanges[rowIdx]
-                let storageLength = textStorage?.length ?? 0
-                let wordBgColor = (kind == .addition) ? DiffTheme.additionWordHighlight : DiffTheme.deletionWordHighlight
-                wordBgColor.setFill()
-
-                for wordSpan in words {
-                    let absolute = NSRange(location: range.location + wordSpan.range.location, length: wordSpan.range.length)
-                    guard NSMaxRange(absolute) <= storageLength else { continue }
-                    let glyphs = glyphRange(forCharacterRange: absolute, actualCharacterRange: nil)
-                    guard glyphs.length > 0 else { continue }
-                    // Horizontal extent from glyph positions: enclosing rects of control glyphs
-                    // (e.g. a trailing "\r") stretch to the end of the line fragment.
-                    enumerateLineFragments(forGlyphRange: glyphs) { fragRect, _, _, fragGlyphRange, _ in
-                        let sub = NSIntersectionRange(glyphs, fragGlyphRange)
-                        guard sub.length > 0 else { return }
-                        let startX = self.location(forGlyphAt: sub.location).x
-                        let lastGlyph = NSMaxRange(sub) - 1
-                        let lastBounds = self.boundingRect(forGlyphRange: NSRange(location: lastGlyph, length: 1), in: container)
-                        let endX = min(
-                            lastBounds.maxX - fragRect.minX,
-                            self.location(forGlyphAt: lastGlyph).x + 2 * DiffTheme.editorFont.maximumAdvancement.width
-                        )
-                        // Clamp vertically to the text line so paragraph spacing above the line is not tinted.
-                        let highlight = NSRect(
-                            x: origin.x + fragRect.minX + startX,
-                            y: origin.y + fragRect.maxY - lineHeight + 2,
-                            width: max(2, endX - startX), // zero-width chars stay visible
-                            height: lineHeight - 4
-                        )
-                        NSBezierPath(roundedRect: highlight, xRadius: 2, yRadius: 2).fill()
-                    }
-                }
-            }
+    private func fillWordHighlight(characterRange: NSRange, containerOrigin origin: NSPoint) {
+        let glyphs = glyphRange(forCharacterRange: characterRange, actualCharacterRange: nil)
+        guard glyphs.length > 0, let container = textContainers.first else { return }
+        let lineHeight = DiffTheme.editorLineHeight
+        // Horizontal extent from glyph positions: enclosing rects of control glyphs
+        // (e.g. a trailing "\r") stretch to the end of the line fragment.
+        enumerateLineFragments(forGlyphRange: glyphs) { fragRect, _, _, fragGlyphRange, _ in
+            let sub = NSIntersectionRange(glyphs, fragGlyphRange)
+            guard sub.length > 0 else { return }
+            let startX = self.location(forGlyphAt: sub.location).x
+            let lastGlyph = NSMaxRange(sub) - 1
+            let lastBounds = self.boundingRect(forGlyphRange: NSRange(location: lastGlyph, length: 1), in: container)
+            let endX = min(
+                lastBounds.maxX - fragRect.minX,
+                self.location(forGlyphAt: lastGlyph).x + 2 * DiffTheme.editorFont.maximumAdvancement.width
+            )
+            // Clamp vertically to the text line so paragraph spacing above the line is not tinted.
+            let highlight = NSRect(
+                x: origin.x + fragRect.minX + startX,
+                y: origin.y + fragRect.maxY - lineHeight + 2,
+                width: max(2, endX - startX), // zero-width chars stay visible
+                height: lineHeight - 4
+            )
+            NSBezierPath(roundedRect: highlight, xRadius: 2, yRadius: 2).fill()
         }
     }
 
     // MARK: - Glyph Drawing (Invisibles)
 
+    /// Marker drawn for an invisible character and its horizontal nudge; nil for visible characters.
+    static func invisibleMarker(for ch: unichar, afterCR: Bool) -> (symbol: String, xNudge: CGFloat)? {
+        switch ch {
+        case 0x20: return ("·", 0)
+        case 0x09: return ("→", 0)
+        case 0x0A: return ("↵", afterCR ? 12 : 2)
+        case 0x0D: return ("␍", 0)
+        case 0xA0, 0x202F, 0x2007: return ("⍽", 0) // non-breaking spaces
+        case 0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF, 0x0B, 0x0C, 0x85, 0x2028, 0x2029:
+            return ("¦", -2) // zero-width / unusual separators: the classic "identical-looking" diff trap
+        default:
+            return nil
+        }
+    }
+
     public override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
 
-        guard showsInvisibles, let textStorage = self.textStorage else { return }
+        guard showsInvisibles, let string = textStorage?.mutableString else { return }
 
         let charRange = self.characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
-        let string = textStorage.mutableString
-        let font = DiffTheme.editorFont
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: DiffTheme.invisibleCharacterColor
-        ]
-
         let maxCharIndex = min(string.length, NSMaxRange(charRange))
         guard charRange.location < maxCharIndex else { return }
 
         for charIdx in charRange.location..<maxCharIndex {
-            let ch = string.character(at: charIdx)
-            let symbol: String
-            var xNudge: CGFloat = 0
-
-            switch ch {
-            case 0x20: symbol = "·"
-            case 0x09: symbol = "→"
-            case 0x0A:
-                symbol = "↵"
-                xNudge = (charIdx > 0 && string.character(at: charIdx - 1) == 0x0D) ? 12 : 2
-            case 0x0D: symbol = "␍"
-            case 0xA0, 0x202F, 0x2007: symbol = "⍽" // non-breaking spaces
-            case 0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF, 0x0B, 0x0C, 0x85, 0x2028, 0x2029:
-                symbol = "¦" // zero-width / unusual separators: the classic "identical-looking" diff trap
-                xNudge = -2
-            default:
-                continue
+            let afterCR = charIdx > 0 && string.character(at: charIdx - 1) == 0x0D
+            if let marker = Self.invisibleMarker(for: string.character(at: charIdx), afterCR: afterCR) {
+                drawInvisibleMarker(marker.symbol, xNudge: marker.xNudge, forCharacterAt: charIdx, origin: origin)
             }
-
-            let glyphIdx = glyphIndexForCharacter(at: charIdx)
-            guard glyphIdx < numberOfGlyphs else { continue }
-            let glyphLocation = location(forGlyphAt: glyphIdx)
-            let lineRect = lineFragmentRect(forGlyphAt: glyphIdx, effectiveRange: nil)
-            // location(forGlyphAt:) is the baseline; NSString.draw(at:) takes the top-left in a flipped view.
-            let point = NSPoint(
-                x: origin.x + lineRect.origin.x + glyphLocation.x + xNudge,
-                y: origin.y + lineRect.origin.y + glyphLocation.y - font.ascender
-            )
-            (symbol as NSString).draw(at: point, withAttributes: attrs)
         }
+    }
+
+    private static let invisibleAttributes: [NSAttributedString.Key: Any] = [
+        .font: DiffTheme.editorFont,
+        .foregroundColor: DiffTheme.invisibleCharacterColor
+    ]
+
+    private func drawInvisibleMarker(_ symbol: String, xNudge: CGFloat, forCharacterAt charIdx: Int, origin: NSPoint) {
+        let glyphIdx = glyphIndexForCharacter(at: charIdx)
+        guard glyphIdx < numberOfGlyphs else { return }
+        let glyphLocation = location(forGlyphAt: glyphIdx)
+        let lineRect = lineFragmentRect(forGlyphAt: glyphIdx, effectiveRange: nil)
+        // location(forGlyphAt:) is the baseline; NSString.draw(at:) takes the top-left in a flipped view.
+        let point = NSPoint(
+            x: origin.x + lineRect.origin.x + glyphLocation.x + xNudge,
+            y: origin.y + lineRect.origin.y + glyphLocation.y - DiffTheme.editorFont.ascender
+        )
+        (symbol as NSString).draw(at: point, withAttributes: Self.invisibleAttributes)
     }
 }
 
@@ -220,12 +228,11 @@ public final class DiffTextView: NSTextView {
     }
 
     public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        if let url = droppedFileURL(sender), let handler = onFileDropped {
-            isHandlingFileDrop = true
-            handler(url)
-            return true
-        }
-        return super.performDragOperation(sender)
+        // A URL only comes back while `onFileDropped` is set.
+        guard let url = droppedFileURL(sender) else { return super.performDragOperation(sender) }
+        isHandlingFileDrop = true
+        onFileDropped?(url)
+        return true
     }
 
     public override func concludeDragOperation(_ sender: NSDraggingInfo?) {

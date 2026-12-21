@@ -228,27 +228,12 @@ public final class DiffEditorView: NSView {
             addSubview(marginView)
         }
 
-        // Floating action button on inner margin
-        hunkActionButton.alphaValue = 0.0
-        hunkActionButton.isHidden = true
-        hunkActionButton.target = self
-        hunkActionButton.action = #selector(hunkActionButtonClicked)
-        if side == .left {
-            hunkActionButton.title = "➔"
-            hunkActionButton.toolTip = "Copy this change to the right pane (⌥⌘→)"
-            hunkActionButton.setAccessibilityLabel("Copy change to right pane")
-        } else {
-            hunkActionButton.title = "⬅"
-            hunkActionButton.toolTip = "Copy this change to the left pane (⌥⌘←)"
-            hunkActionButton.setAccessibilityLabel("Copy change to left pane")
-        }
-        addSubview(hunkActionButton)
+        setupHunkActionButton()
 
         // Placeholder for intuitive empty state
-        let placeholderText = (side == .left)
+        placeholderLabel.stringValue = (side == .left)
             ? "Paste, type, or drop the original file here…"
             : "Paste, type, or drop the modified file here…"
-        placeholderLabel.stringValue = placeholderText
         placeholderLabel.font = DiffTheme.editorFont
         placeholderLabel.textColor = NSColor.placeholderTextColor
         placeholderLabel.isEditable = false
@@ -260,6 +245,24 @@ public final class DiffEditorView: NSView {
         placeholderLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         addSubview(placeholderLabel)
 
+        activateLayoutConstraints()
+        setupMouseTracking()
+    }
+
+    /// Floating "copy this change" arrow in the seam margin.
+    private func setupHunkActionButton() {
+        let isLeft = side == .left
+        hunkActionButton.alphaValue = 0.0
+        hunkActionButton.isHidden = true
+        hunkActionButton.target = self
+        hunkActionButton.action = #selector(hunkActionButtonClicked)
+        hunkActionButton.title = isLeft ? "➔" : "⬅"
+        hunkActionButton.toolTip = isLeft ? "Copy this change to the right pane (⌥⌘→)" : "Copy this change to the left pane (⌥⌘←)"
+        hunkActionButton.setAccessibilityLabel(isLeft ? "Copy change to right pane" : "Copy change to left pane")
+        addSubview(hunkActionButton)
+    }
+
+    private func activateLayoutConstraints() {
         gutterWidthConstraint = gutterView.widthAnchor.constraint(
             equalToConstant: LineNumberRulerView.requiredWidth(forMaxLineNumber: 1)
         )
@@ -294,8 +297,6 @@ public final class DiffEditorView: NSView {
             ]
         }
         NSLayoutConstraint.activate(constraints)
-
-        setupMouseTracking()
     }
 
     public override func layout() {
@@ -329,24 +330,31 @@ public final class DiffEditorView: NSView {
     public func visualLineCount(forLineRange range: NSRange) -> Int {
         guard isWordWrapEnabled else { return 1 }
         let str = textStorage.mutableString
-        var len = range.length
-        while len > 0 {
-            let ch = str.character(at: range.location + len - 1)
-            if ch == 0x0A || ch == 0x0D { len -= 1 } else { break }
-        }
-        guard len > 0 else { return 1 }
-
+        let len = Self.lengthWithoutLineEnding(str, range)
         let usable = usableWrapWidth
         let charAdvance = DiffTheme.editorFont.maximumAdvancement.width
-        guard usable >= charAdvance * 2 else { return 1 }
+        guard len > 0, usable >= charAdvance * 2 else { return 1 }
 
         let contentRange = NSRange(location: range.location, length: len)
-        if CGFloat(len) * charAdvance * 2.0 <= usable,
-           str.range(of: "\t", options: [], range: contentRange).location == NSNotFound {
+        // Short lines without tabs cannot wrap: skip the typesetter.
+        let fitsForSure = CGFloat(len) * charAdvance * 2.0 <= usable
+        guard !fitsForSure || str.range(of: "\t", options: [], range: contentRange).location != NSNotFound else {
             return 1
         }
+        return wrappedLineCount(str.substring(with: contentRange), width: usable)
+    }
 
-        let lineStr = str.substring(with: contentRange)
+    /// Length of `range` in `str` without its trailing "\n" / "\r" characters.
+    private static func lengthWithoutLineEnding(_ str: NSString, _ range: NSRange) -> Int {
+        var len = range.length
+        while len > 0, [0x0A, 0x0D].contains(str.character(at: range.location + len - 1)) {
+            len -= 1
+        }
+        return len
+    }
+
+    /// Visual lines `lineStr` takes when typeset at `usable` points wide.
+    private func wrappedLineCount(_ lineStr: String, width usable: CGFloat) -> Int {
         let attrStr = NSAttributedString(string: lineStr, attributes: [
             .font: DiffTheme.editorFont,
             .paragraphStyle: makeEditorParagraphStyle()
@@ -443,39 +451,29 @@ public final class DiffEditorView: NSView {
         hunkActionButton.isHidden = true
     }
 
-    public func setHoveredHunkIndex(_ hunkIndex: Int?) {
-        guard let hIdx = hunkIndex,
-              let hunk = (hIdx >= 0 && hIdx < allHunks.count && allHunks[hIdx].id == hIdx)
-                ? allHunks[hIdx] : allHunks.first(where: { $0.id == hIdx }) else {
-            hideHunkActionButton()
-            return
+    /// Hunk with id `hIdx`; ids are normally the hunk's index, so try that first.
+    private func hunk(withId hIdx: Int) -> DiffHunk? {
+        if allHunks.indices.contains(hIdx) && allHunks[hIdx].id == hIdx {
+            return allHunks[hIdx]
         }
+        return allHunks.first { $0.id == hIdx }
+    }
 
-        let isEligible = (side == .left && hunk.kind != .addition) || (side == .right && hunk.kind != .deletion)
-        guard isEligible else {
+    /// A hunk can be copied from this side unless this side has nothing to copy (an addition on the left).
+    private func canCopy(_ hunk: DiffHunk) -> Bool {
+        return hunk.kind != (side == .left ? .addition : .deletion)
+    }
+
+    public func setHoveredHunkIndex(_ hunkIndex: Int?) {
+        guard let hunk = hunkIndex.flatMap(hunk(withId:)), canCopy(hunk) else {
             hideHunkActionButton()
             return
         }
 
         hunkActionButtonHunkId = hunk.id
-
-        let startRow = hunk.alignedRowRange.lowerBound
-        let endRow = hunk.alignedRowRange.upperBound
-        let yInDoc = rowTopY(forRow: startRow, rowOffsets: rowOffsets)
-        let endYInDoc = rowTopY(forRow: endRow, rowOffsets: rowOffsets)
-        let totalHunkHeight = max(DiffTheme.editorLineHeight, endYInDoc - yInDoc)
-        let yInView = yInDoc - documentOffsetY
         let btnHeight: CGFloat = 22.0
         let btnWidth: CGFloat = 24.0
-        // Keep the arrow on the first visible line of a tall hunk instead of off-screen in its middle.
-        let visibleTop: CGFloat = 0
-        let visibleBottom = bounds.height - btnHeight
-        let hunkTop = yInView
-        let hunkBottom = yInView + totalHunkHeight - btnHeight
-        var buttonY = yInView + (totalHunkHeight - btnHeight) / 2.0
-        if hunkBottom >= visibleTop && hunkTop <= visibleBottom {
-            buttonY = min(max(buttonY, max(hunkTop, visibleTop)), min(hunkBottom, visibleBottom))
-        }
+        let buttonY = actionButtonY(for: hunk, buttonHeight: btnHeight)
 
         // Centered in the seam margin, with equal air on both sides.
         let inset = (DiffActionMarginView.width - btnWidth) / 2.0
@@ -485,6 +483,26 @@ public final class DiffEditorView: NSView {
         hunkActionButton.isHidden = false
         hunkActionButton.alphaValue = 1.0
         window?.invalidateCursorRects(for: hunkActionButton)
+    }
+
+    /// Vertical position of the copy arrow: centered on the hunk, but kept on screen for tall hunks.
+    private func actionButtonY(for hunk: DiffHunk, buttonHeight btnHeight: CGFloat) -> CGFloat {
+        let startRow = hunk.alignedRowRange.lowerBound
+        let endRow = hunk.alignedRowRange.upperBound
+        let yInDoc = rowTopY(forRow: startRow, rowOffsets: rowOffsets)
+        let endYInDoc = rowTopY(forRow: endRow, rowOffsets: rowOffsets)
+        let totalHunkHeight = max(DiffTheme.editorLineHeight, endYInDoc - yInDoc)
+        let yInView = yInDoc - documentOffsetY
+        // Keep the arrow on the first visible line of a tall hunk instead of off-screen in its middle.
+        let visibleTop: CGFloat = 0
+        let visibleBottom = bounds.height - btnHeight
+        let hunkTop = yInView
+        let hunkBottom = yInView + totalHunkHeight - btnHeight
+        var buttonY = yInView + (totalHunkHeight - btnHeight) / 2.0
+        if hunkBottom >= visibleTop && hunkTop <= visibleBottom {
+            buttonY = min(max(buttonY, max(hunkTop, visibleTop)), min(hunkBottom, visibleBottom))
+        }
+        return buttonY
     }
 
     @objc private func hunkActionButtonClicked() {
@@ -544,37 +562,53 @@ public final class DiffEditorView: NSView {
         let oldLength = old.length
         let newLength = new.length
 
-        var prefix = 0
-        var suffix = 0
-        if oldLength > 0 && newLength > 0 {
-            let oldBuf = UnsafeMutablePointer<unichar>.allocate(capacity: oldLength)
-            let newBuf = UnsafeMutablePointer<unichar>.allocate(capacity: newLength)
-            defer {
-                oldBuf.deallocate()
-                newBuf.deallocate()
-            }
-            old.getCharacters(oldBuf, range: NSRange(location: 0, length: oldLength))
-            new.getCharacters(newBuf, range: NSRange(location: 0, length: newLength))
-
-            let minLength = min(oldLength, newLength)
-            while prefix < minLength && oldBuf[prefix] == newBuf[prefix] { prefix += 1 }
-            while suffix < minLength - prefix && oldBuf[oldLength - 1 - suffix] == newBuf[newLength - 1 - suffix] { suffix += 1 }
-
-            // Never split a surrogate pair at either edge of the edit.
-            if prefix > 0 && UTF16.isLeadSurrogate(oldBuf[prefix - 1]) { prefix -= 1 }
-            if suffix > 0 && UTF16.isTrailSurrogate(oldBuf[oldLength - suffix]) { suffix -= 1 }
-        }
-
+        let (prefix, suffix) = Self.commonAffixLengths(old, new)
         let range = NSRange(location: prefix, length: oldLength - prefix - suffix)
         let replacement = new.substring(with: NSRange(location: prefix, length: newLength - prefix - suffix))
         guard range.length > 0 || !replacement.isEmpty else { return }
 
-        let attributed = NSAttributedString(string: replacement, attributes: baseTextAttributes)
         textView.breakUndoCoalescing()
+        replaceCharacters(in: range, with: replacement, replacesEverything: range.length == oldLength, actionName: actionName)
+        textView.breakUndoCoalescing()
+    }
+
+    /// Lengths of the common UTF-16 prefix and suffix of `old` and `new`, never splitting a surrogate pair.
+    static func commonAffixLengths(_ old: NSString, _ new: NSString) -> (prefix: Int, suffix: Int) {
+        let oldLength = old.length
+        let newLength = new.length
+        guard oldLength > 0 && newLength > 0 else { return (0, 0) }
+        let oldBuf = UnsafeMutablePointer<unichar>.allocate(capacity: oldLength)
+        let newBuf = UnsafeMutablePointer<unichar>.allocate(capacity: newLength)
+        defer {
+            oldBuf.deallocate()
+            newBuf.deallocate()
+        }
+        old.getCharacters(oldBuf, range: NSRange(location: 0, length: oldLength))
+        new.getCharacters(newBuf, range: NSRange(location: 0, length: newLength))
+        let old16 = UnsafeBufferPointer(start: oldBuf, count: oldLength)
+        let (prefix, suffix) = commonAffixes(old16, UnsafeBufferPointer(start: newBuf, count: newLength))
+
+        // Never split a surrogate pair at either edge of the edit.
+        let splitsLead = prefix > 0 && UTF16.isLeadSurrogate(old16[prefix - 1])
+        let splitsTrail = suffix > 0 && UTF16.isTrailSurrogate(old16[oldLength - suffix])
+        return (splitsLead ? prefix - 1 : prefix, splitsTrail ? suffix - 1 : suffix)
+    }
+
+    /// Raw common prefix and (non-overlapping) suffix lengths of two UTF-16 buffers.
+    private static func commonAffixes(_ old: UnsafeBufferPointer<unichar>, _ new: UnsafeBufferPointer<unichar>) -> (Int, Int) {
+        let minLength = min(old.count, new.count)
+        var prefix = 0
+        var suffix = 0
+        while prefix < minLength && old[prefix] == new[prefix] { prefix += 1 }
+        while suffix < minLength - prefix && old[old.count - 1 - suffix] == new[new.count - 1 - suffix] { suffix += 1 }
+        return (prefix, suffix)
+    }
+
+    private func replaceCharacters(in range: NSRange, with replacement: String, replacesEverything: Bool, actionName: String?) {
+        let attributed = NSAttributedString(string: replacement, attributes: baseTextAttributes)
         // Replacing everything (opening a file, Copy All): TextKit would leave the caret after
         // the inserted text, and `didChangeText` then lays out the whole document synchronously
         // just to place it. Put the caret at the top instead; layout proceeds lazily.
-        let replacesEverything = range.location == 0 && range.length == oldLength
         if textView.shouldChangeText(in: range, replacementString: replacement) {
             textStorage.replaceCharacters(in: range, with: attributed)
             if replacesEverything {
@@ -589,7 +623,6 @@ public final class DiffEditorView: NSView {
             textStorage.replaceCharacters(in: range, with: attributed)
             NotificationCenter.default.post(name: NSText.didChangeNotification, object: textView)
         }
-        textView.breakUndoCoalescing()
     }
 
     @objc private func textDidChangeNotification(_ notification: Notification) {

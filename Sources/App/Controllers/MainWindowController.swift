@@ -288,35 +288,32 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         copyAllLeftBtn.isEnabled = hasChanges
         flipSidesBtn.isEnabled = !(leftEmpty && rightEmpty) || !documents.isEmpty
 
-        if leftEmpty && rightEmpty {
-            leftStatLabel.isHidden = true
-            rightStatLabel.isHidden = true
-        } else if result.isIdentical {
-            leftStatLabel.isHidden = true
-            rightStatLabel.isHidden = true
-        } else {
-            if result.deletionsCount > 0 {
-                leftStatLabel.stringValue = "-\(result.deletionsCount)"
-                leftStatLabel.isHidden = false
-            } else {
-                leftStatLabel.isHidden = true
-            }
-            if result.additionsCount > 0 {
-                rightStatLabel.stringValue = "+\(result.additionsCount)"
-                rightStatLabel.isHidden = false
-            } else {
-                rightStatLabel.isHidden = true
-            }
-        }
+        // Identical (or empty) panes show no counts; otherwise each side shows its own non-zero count.
+        let showsCounts = !(leftEmpty && rightEmpty) && !result.isIdentical
+        Self.setStat(leftStatLabel, "-", showsCounts ? result.deletionsCount : 0)
+        Self.setStat(rightStatLabel, "+", showsCounts ? result.additionsCount : 0)
+    }
+
+    private static func setStat(_ label: NSTextField, _ sign: String, _ count: Int) {
+        label.stringValue = "\(sign)\(count)"
+        label.isHidden = count == 0
     }
 
     // MARK: - Actions
 
     private var focusedEditor: DiffEditorView? {
         let responder = window?.firstResponder
-        if responder === containerView.leftEditor.textView { return containerView.leftEditor }
-        if responder === containerView.rightEditor.textView { return containerView.rightEditor }
-        return nil
+        return [containerView.leftEditor, containerView.rightEditor].first { $0.textView === responder }
+    }
+
+    /// Either pane has text.
+    private var hasContent: Bool {
+        return containerView.leftEditor.textStorage.length > 0 || containerView.rightEditor.textStorage.length > 0
+    }
+
+    /// Either pane has text or is backed by a file.
+    private var hasContentOrDocuments: Bool {
+        return hasContent || !documents.isEmpty
     }
 
     @objc public func prevChangeClicked() {
@@ -344,11 +341,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     @objc public func flipSidesClicked() {
-        guard containerView.leftEditor.textStorage.length > 0 ||
-              containerView.rightEditor.textStorage.length > 0 ||
-              !documents.isEmpty else {
-            return
-        }
+        guard hasContentOrDocuments else { return }
 
         let undoManager = window?.undoManager
         undoManager?.beginUndoGrouping()
@@ -365,11 +358,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     private func swapDocuments() {
+        guard !documents.isEmpty else { return }
         let oldLeft = documents[.left]
-        let oldRight = documents[.right]
-        if oldLeft == nil && oldRight == nil { return }
-
-        documents[.left] = oldRight
+        documents[.left] = documents[.right]
         documents[.right] = oldLeft
         refreshDocumentState()
 
@@ -380,12 +371,16 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     @objc public func clearAllClicked() {
         confirmUnsavedChanges(for: EditorSide.allCases) { [weak self] proceed in
-            guard let self = self, proceed else { return }
-            self.documents.removeAll()
-            self.diffCoordinator.clearAll()
-            self.refreshDocumentState()
-            self.window?.makeFirstResponder(self.containerView.leftEditor.textView)
+            self?.clearAll(confirmed: proceed)
         }
+    }
+
+    private func clearAll(confirmed: Bool) {
+        guard confirmed else { return }
+        documents.removeAll()
+        diffCoordinator.clearAll()
+        refreshDocumentState()
+        window?.makeFirstResponder(containerView.leftEditor.textView)
     }
 
     @objc private func toggleWordWrap(_ sender: NSButton) {
@@ -420,11 +415,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.message = side == .left ? "Choose the original file" : "Choose the modified file"
+        panel.message = Self.openPanelMessage(for: side)
         panel.beginSheetModal(for: window) { [weak self] response in
-            guard response == .OK, let url = panel.url else { return }
-            self?.loadFile(at: url, into: side)
+            self?.openPanelEnded(choosing: response == .OK ? panel.url : nil, for: side)
         }
+    }
+
+    static func openPanelMessage(for side: EditorSide) -> String {
+        return side == .left ? "Choose the original file" : "Choose the modified file"
+    }
+
+    /// Open panel completion: `url` is nil when the user cancelled.
+    func openPanelEnded(choosing url: URL?, for side: EditorSide) {
+        guard let url = url else { return }
+        loadFile(at: url, into: side)
     }
 
     public func loadFile(at url: URL, into side: EditorSide, completion: ((Bool) -> Void)? = nil) {
@@ -534,46 +538,59 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             completion(false)
             return
         }
-
-        if !chooseLocation, let document = documents[side] {
-            guard document.hasChangedOnDisk else {
-                write(side: side, to: document.url, encoding: document.encoding, completion: completion)
-                return
-            }
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = "“\(document.url.lastPathComponent)” was changed by another application."
-            alert.informativeText = "Saving will overwrite the changes made on disk since you opened it."
-            alert.addButton(withTitle: "Cancel")
-            alert.addButton(withTitle: "Overwrite")
-            alert.beginSheetModal(for: window) { [weak self] response in
-                guard response == .alertSecondButtonReturn else {
-                    completion(false)
-                    return
-                }
-                self?.write(side: side, to: document.url, encoding: document.encoding, completion: completion)
-            }
+        guard !chooseLocation, let document = documents[side] else {
+            presentSavePanel(for: side, in: window, completion: completion)
             return
         }
+        guard document.hasChangedOnDisk else {
+            write(side: side, to: document.url, encoding: document.encoding, completion: completion)
+            return
+        }
+        confirmOverwrite(of: document, side: side, in: window, completion: completion)
+    }
 
+    private func confirmOverwrite(of document: PaneDocument, side: EditorSide, in window: NSWindow, completion: @escaping (Bool) -> Void) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "“\(document.url.lastPathComponent)” was changed by another application."
+        alert.informativeText = "Saving will overwrite the changes made on disk since you opened it."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Overwrite")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            self?.savePanelEnded(choosing: response == .alertSecondButtonReturn ? document.url : nil, side: side, completion: completion)
+        }
+    }
+
+    private func presentSavePanel(for side: EditorSide, in window: NSWindow, completion: @escaping (Bool) -> Void) {
+        let location = suggestedSaveLocation(for: side)
         let panel = NSSavePanel()
         panel.canCreateDirectories = true
-        panel.message = side == .left ? "Save the original (left) pane" : "Save the modified (right) pane"
-        if let existing = documents[side]?.url {
-            panel.directoryURL = existing.deletingLastPathComponent()
-            panel.nameFieldStringValue = existing.lastPathComponent
-        } else {
-            panel.directoryURL = documents[side == .left ? .right : .left]?.url.deletingLastPathComponent()
-            panel.nameFieldStringValue = side == .left ? "Original.txt" : "Modified.txt"
-        }
+        panel.message = location.message
+        panel.directoryURL = location.directory
+        panel.nameFieldStringValue = location.name
         panel.beginSheetModal(for: window) { [weak self] response in
-            guard response == .OK, let url = panel.url, let self = self else {
-                completion(false)
-                return
-            }
-            // NSSavePanel already confirmed replacing an existing file.
-            self.write(side: side, to: url, encoding: self.documents[side]?.encoding ?? .utf8, completion: completion)
+            self?.savePanelEnded(choosing: response == .OK ? panel.url : nil, side: side, completion: completion)
         }
+    }
+
+    /// Where the save panel for `side` starts: next to its own file, else next to the other pane's file.
+    func suggestedSaveLocation(for side: EditorSide) -> (message: String, directory: URL?, name: String) {
+        let message = side == .left ? "Save the original (left) pane" : "Save the modified (right) pane"
+        if let existing = documents[side]?.url {
+            return (message, existing.deletingLastPathComponent(), existing.lastPathComponent)
+        }
+        let other = documents[side == .left ? .right : .left]?.url
+        return (message, other?.deletingLastPathComponent(), side == .left ? "Original.txt" : "Modified.txt")
+    }
+
+    /// Save panel / overwrite alert completion: `url` is nil when the user cancelled.
+    func savePanelEnded(choosing url: URL?, side: EditorSide, completion: @escaping (Bool) -> Void) {
+        guard let url = url else {
+            completion(false)
+            return
+        }
+        // NSSavePanel (or the overwrite alert) already confirmed replacing the file.
+        write(side: side, to: url, encoding: documents[side]?.encoding ?? .utf8, completion: completion)
     }
 
     private func write(side: EditorSide, to url: URL, encoding: TextFileEncoding, completion: @escaping (Bool) -> Void) {
@@ -596,15 +613,19 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
             alert.addButton(withTitle: "Save as UTF-8")
             alert.addButton(withTitle: "Cancel")
             alert.beginSheetModal(for: window) { [weak self] response in
-                guard response == .alertFirstButtonReturn else {
-                    completion(false)
-                    return
-                }
-                self?.write(side: side, to: url, encoding: .utf8, completion: completion)
+                self?.utf8FallbackEnded(saving: response == .alertFirstButtonReturn, side: side, to: url, completion: completion)
             }
         } catch {
             presentError(title: "Couldn’t save “\(url.lastPathComponent)”", error: error) { completion(false) }
         }
+    }
+
+    func utf8FallbackEnded(saving: Bool, side: EditorSide, to url: URL, completion: @escaping (Bool) -> Void) {
+        guard saving else {
+            completion(false)
+            return
+        }
+        write(side: side, to: url, encoding: .utf8, completion: completion)
     }
 
     /// Asks before discarding unsaved edits in `sides`; completion(true) means it is safe to proceed.
@@ -625,25 +646,34 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         dontSave.keyEquivalent = "d"
         dontSave.keyEquivalentModifierMask = [.command]
         alert.beginSheetModal(for: window) { [weak self] response in
-            switch response {
-            case .alertFirstButtonReturn:
-                self?.saveSequentially(dirtySides, completion: completion)
-            case .alertThirdButtonReturn:
-                completion(true)
-            default:
-                completion(false)
-            }
+            self?.unsavedChangesAlertEnded(response, dirtySides: dirtySides, completion: completion)
+        }
+    }
+
+    /// Save → save the dirty panes first; Don’t Save → proceed; Cancel → stop.
+    func unsavedChangesAlertEnded(_ response: NSApplication.ModalResponse, dirtySides: [EditorSide], completion: @escaping (Bool) -> Void) {
+        switch response {
+        case .alertFirstButtonReturn:
+            saveSequentially(dirtySides, completion: completion)
+        case .alertThirdButtonReturn:
+            completion(true)
+        default:
+            completion(false)
         }
     }
 
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard hasUnsavedChanges else { return true }
         confirmUnsavedChanges(for: EditorSide.allCases) { [weak self] proceed in
-            guard let self = self, proceed else { return }
-            self.discardConfirmed = true
-            self.window?.close()
+            self?.closeWindow(confirmed: proceed)
         }
         return false
+    }
+
+    func closeWindow(confirmed: Bool) {
+        guard confirmed else { return }
+        discardConfirmed = true
+        window?.close()
     }
 
     private func presentError(title: String, error: Error, completion: @escaping () -> Void) {
@@ -668,21 +698,12 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
              #selector(copyAllRightClicked),
              #selector(copyAllLeftClicked):
             return diffCoordinator.hasChanges
-        case #selector(flipSidesClicked):
-            return containerView.leftEditor.textStorage.length > 0 || containerView.rightEditor.textStorage.length > 0 || !documents.isEmpty
+        case #selector(flipSidesClicked), #selector(saveBothPanes(_:)):
+            return hasContentOrDocuments
         case #selector(clearAllClicked):
-            return containerView.leftEditor.textStorage.length > 0 || containerView.rightEditor.textStorage.length > 0
+            return hasContent
         case #selector(savePane(_:)), #selector(savePaneAs(_:)):
-            guard let side = focusedSide else {
-                menuItem.title = menuItem.action == #selector(savePane(_:)) ? "Save Pane" : "Save Pane As…"
-                return false
-            }
-            let pane = side == .left ? "Left" : "Right"
-            menuItem.title = menuItem.action == #selector(savePane(_:)) ? "Save \(pane) Pane" : "Save \(pane) Pane As…"
-            return true
-        case #selector(saveBothPanes(_:)):
-            return containerView.leftEditor.textStorage.length > 0 || containerView.rightEditor.textStorage.length > 0
-                || !documents.isEmpty
+            return validateSavePaneItem(menuItem)
         case #selector(toggleWordWrapFromMenu(_:)):
             menuItem.state = wordWrapCheckbox.state
             return true
@@ -692,6 +713,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         default:
             return true
         }
+    }
+
+    /// "Save Left Pane" / "Save Right Pane As…": names the focused pane; disabled with no pane focused.
+    private func validateSavePaneItem(_ menuItem: NSMenuItem) -> Bool {
+        let pane = focusedSide.map { $0 == .left ? "Left " : "Right " } ?? ""
+        let suffix = menuItem.action == #selector(savePaneAs(_:)) ? " As…" : ""
+        menuItem.title = "Save \(pane)Pane\(suffix)"
+        return focusedSide != nil
     }
 
     // MARK: - Double ⌘Q Quit Confirmation HUD
@@ -728,15 +757,22 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         }
 
         quitEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
-            if event.type == .keyDown,
-               event.modifierFlags.contains(.command),
-               event.charactersIgnoringModifiers?.lowercased() == "q" {
-                return event
-            }
-            onCancel()
-            self?.dismissQuitHUD(animated: true)
+            self?.quitHUDReceived(event, onCancel: onCancel)
             return event
         }
+    }
+
+    /// Any key or click other than a second ⌘Q cancels the pending quit.
+    func quitHUDReceived(_ event: NSEvent, onCancel: () -> Void) {
+        guard !Self.isQuitShortcut(event) else { return }
+        onCancel()
+        dismissQuitHUD(animated: true)
+    }
+
+    static func isQuitShortcut(_ event: NSEvent) -> Bool {
+        return event.type == .keyDown
+            && event.modifierFlags.contains(.command)
+            && event.charactersIgnoringModifiers?.lowercased() == "q"
     }
 
     public func dismissQuitHUD(animated: Bool) {

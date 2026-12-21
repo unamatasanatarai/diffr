@@ -15,36 +15,54 @@ enum TextBuffers {
             var o = 0
             var i = 0
             while i < n {
-                let u = units[i]
-                if u < 0x80 {
-                    out[o] = UInt8(truncatingIfNeeded: u)
+                if units[i] < 0x80 { // ASCII fast path
+                    out[o] = UInt8(truncatingIfNeeded: units[i])
                     o += 1
                     i += 1
-                } else if u < 0x800 {
-                    out[o] = UInt8(truncatingIfNeeded: 0xC0 | (u >> 6))
-                    out[o + 1] = UInt8(truncatingIfNeeded: 0x80 | (u & 0x3F))
-                    o += 2
-                    i += 1
-                } else if UTF16.isLeadSurrogate(u), i + 1 < n, UTF16.isTrailSurrogate(units[i + 1]) {
-                    let scalar = 0x10000 + ((UInt32(u) - 0xD800) << 10) + (UInt32(units[i + 1]) - 0xDC00)
-                    out[o] = UInt8(truncatingIfNeeded: 0xF0 | (scalar >> 18))
-                    out[o + 1] = UInt8(truncatingIfNeeded: 0x80 | ((scalar >> 12) & 0x3F))
-                    out[o + 2] = UInt8(truncatingIfNeeded: 0x80 | ((scalar >> 6) & 0x3F))
-                    out[o + 3] = UInt8(truncatingIfNeeded: 0x80 | (scalar & 0x3F))
-                    o += 4
-                    i += 2
-                } else {
-                    // BMP character, or a lone surrogate replaced by U+FFFD.
-                    let scalar: UInt16 = (UTF16.isLeadSurrogate(u) || UTF16.isTrailSurrogate(u)) ? 0xFFFD : u
-                    out[o] = UInt8(truncatingIfNeeded: 0xE0 | (scalar >> 12))
-                    out[o + 1] = UInt8(truncatingIfNeeded: 0x80 | ((scalar >> 6) & 0x3F))
-                    out[o + 2] = UInt8(truncatingIfNeeded: 0x80 | (scalar & 0x3F))
-                    o += 3
-                    i += 1
+                    continue
                 }
+                let (value, consumed) = scalar(in: units, at: i)
+                o += writeUTF8(value, to: out, at: o)
+                i += consumed
             }
             return o
         }
+    }
+
+    /// Scalar value starting at `units[i]` and how many units it takes; a lone surrogate is U+FFFD.
+    @inline(__always)
+    private static func scalar(in units: UnsafeBufferPointer<UInt16>, at i: Int) -> (UInt32, Int) {
+        let u = units[i]
+        guard u & 0xF800 == 0xD800 else { return (UInt32(u), 1) }
+        if UTF16.isLeadSurrogate(u), i + 1 < units.count, UTF16.isTrailSurrogate(units[i + 1]) {
+            return (0x10000 + ((UInt32(u) - 0xD800) << 10) + (UInt32(units[i + 1]) - 0xDC00), 2)
+        }
+        return (0xFFFD, 1)
+    }
+
+    /// Writes the UTF-8 bytes of `scalar` at `out[o]` and returns how many were written.
+    @inline(__always)
+    private static func writeUTF8(_ scalar: UInt32, to out: UnsafeMutableBufferPointer<UInt8>, at o: Int) -> Int {
+        if scalar < 0x80 {
+            out[o] = UInt8(truncatingIfNeeded: scalar)
+            return 1
+        }
+        if scalar < 0x800 {
+            out[o] = UInt8(truncatingIfNeeded: 0xC0 | (scalar >> 6))
+            out[o + 1] = UInt8(truncatingIfNeeded: 0x80 | (scalar & 0x3F))
+            return 2
+        }
+        if scalar < 0x10000 {
+            out[o] = UInt8(truncatingIfNeeded: 0xE0 | (scalar >> 12))
+            out[o + 1] = UInt8(truncatingIfNeeded: 0x80 | ((scalar >> 6) & 0x3F))
+            out[o + 2] = UInt8(truncatingIfNeeded: 0x80 | (scalar & 0x3F))
+            return 3
+        }
+        out[o] = UInt8(truncatingIfNeeded: 0xF0 | (scalar >> 18))
+        out[o + 1] = UInt8(truncatingIfNeeded: 0x80 | ((scalar >> 12) & 0x3F))
+        out[o + 2] = UInt8(truncatingIfNeeded: 0x80 | ((scalar >> 6) & 0x3F))
+        out[o + 3] = UInt8(truncatingIfNeeded: 0x80 | (scalar & 0x3F))
+        return 4
     }
 
     /// Appends the UTF-16 form of valid UTF-8 bytes (e.g. from a native `String`) to `out`.
