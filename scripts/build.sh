@@ -60,12 +60,23 @@ while IFS= read -r file; do
 done < <(find Sources/App -type f -name "*.swift" | sort)
 
 printf '%s\n' "Compiling ${app_name} v${VERSION} (Build ${BUILD_NUMBER}) (${#sources[@]} source files)..."
-swiftc -sdk "$sdk_path" \
-    -O \
-    -whole-module-optimization \
-    -Xlinker -dead_strip \
-    "${sources[@]}" \
-    -o "${macos_dir}/${app_name}"
+# Universal binary: compile each architecture separately, then merge with lipo.
+arch_bins=()
+for arch in arm64 x86_64; do
+    printf '%s\n' "  - ${arch}"
+    arch_bin="${build_dir}/${app_name}-${arch}"
+    swiftc -sdk "$sdk_path" \
+        -target "${arch}-apple-macos${MIN_MACOS_VERSION}" \
+        -O \
+        -whole-module-optimization \
+        -Xlinker -dead_strip \
+        "${sources[@]}" \
+        -o "$arch_bin"
+    arch_bins+=("$arch_bin")
+done
+lipo -create "${arch_bins[@]}" -output "${macos_dir}/${app_name}"
+rm -f "${arch_bins[@]}"
+lipo -info "${macos_dir}/${app_name}"
 
 printf '%s\n' "Generating ${app_name} Info.plist..."
 cat <<EOF >"${contents_dir}/Info.plist"
