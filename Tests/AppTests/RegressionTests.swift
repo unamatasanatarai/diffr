@@ -280,27 +280,27 @@ public enum RegressionTests {
             let binary = dir.appendingPathComponent("bin")
             try Data([0x7F, 0x45, 0x4C, 0x46, 0x00, 0x01]).write(to: binary)
             var binaryError: TextFileLoadError?
-            do { _ = try TextFileLoader.load(url: binary) } catch let e as TextFileLoadError { binaryError = e }
+            do { _ = try TextFileLoader.loadFile(url: binary).text } catch let e as TextFileLoadError { binaryError = e }
             try expect(binaryError == .binary)
 
             let bom = dir.appendingPathComponent("bom.txt")
             try Data([0xEF, 0xBB, 0xBF] + Array("hi".utf8)).write(to: bom)
-            try expect(try TextFileLoader.load(url: bom).unicodeScalars.first == "\u{FEFF}", "BOM must be preserved")
+            try expect(try TextFileLoader.loadFile(url: bom).text.unicodeScalars.first == "\u{FEFF}", "BOM must be preserved")
 
             let latin1 = dir.appendingPathComponent("latin1.txt")
             try Data([0x63, 0x61, 0x66, 0xE9]).write(to: latin1)
-            try expect(try TextFileLoader.load(url: latin1) == "café")
+            try expect(try TextFileLoader.loadFile(url: latin1).text == "café")
 
             let utf16 = dir.appendingPathComponent("utf16.txt")
             try "héllo\n".data(using: .utf16)!.write(to: utf16)
-            try expect(try TextFileLoader.load(url: utf16) == "héllo\n")
+            try expect(try TextFileLoader.loadFile(url: utf16).text == "héllo\n")
 
             var sizeError: TextFileLoadError?
-            do { _ = try TextFileLoader.load(url: bom, maxSize: 2) } catch let e as TextFileLoadError { sizeError = e }
+            do { _ = try TextFileLoader.loadFile(url: bom, maxSize: 2).text } catch let e as TextFileLoadError { sizeError = e }
             if case .tooLarge = sizeError {} else { try expect(false, "Expected tooLarge, got \(String(describing: sizeError))") }
 
             var dirError: TextFileLoadError?
-            do { _ = try TextFileLoader.load(url: dir) } catch let e as TextFileLoadError { dirError = e }
+            do { _ = try TextFileLoader.loadFile(url: dir).text } catch let e as TextFileLoadError { dirError = e }
             try expect(dirError == .notARegularFile)
         }
 

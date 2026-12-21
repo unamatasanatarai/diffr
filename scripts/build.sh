@@ -49,10 +49,6 @@ if [[ -d "Resources" ]]; then
     cp -R Resources/. "${resources_dir}/"
 fi
 
-if [[ -f "VERSION" ]]; then
-    cp "VERSION" "${resources_dir}/VERSION"
-fi
-printf '%s\n' "$build_number" >"${resources_dir}/BUILD_NUMBER"
 
 sources=()
 while IFS= read -r file; do

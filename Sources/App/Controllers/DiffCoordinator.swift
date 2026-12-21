@@ -8,9 +8,6 @@ public final class DiffCoordinator: NSObject {
     public private(set) var diffResult: DiffResult = .empty
     public var onDiffUpdated: ((DiffResult) -> Void)?
 
-    public var leftCleanText: String { return leftEditor.text }
-    public var rightCleanText: String { return rightEditor.text }
-
     private var debounceTimer: Timer?
     private let debounceInterval: TimeInterval = 0.10 // 100ms
     /// Bumped on every text change; a diff is only applied if computed for the current generation.

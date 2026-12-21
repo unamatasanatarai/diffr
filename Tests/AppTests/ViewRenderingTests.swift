@@ -290,17 +290,5 @@ public enum ViewRenderingTests {
             try expect(button.layer?.animation(forKey: "backgroundColor") != nil, "In a window the plate fades")
             try expect(button.intrinsicContentSize.width > 20)
         }
-
-        testRunner("Status capsule shows waiting, identical and diff states") {
-            let capsule = ModernStatusCapsuleView(frame: NSRect(x: 0, y: 0, width: 200, height: 28))
-            capsule.setWaitingForInput()
-            try expect(capsule.accessibilityValue() as? String == "Ready for input")
-            capsule.setIdentical()
-            try expect(capsule.accessibilityValue() as? String == "Files identical")
-            capsule.setDiff(hunksCount: 2, additions: 3, deletions: 1)
-            try expect((capsule.accessibilityValue() as? String)?.isEmpty == false)
-            capsule.viewDidChangeEffectiveAppearance()
-            try expect(capsule.layer?.backgroundColor != nil)
-        }
     }
 }

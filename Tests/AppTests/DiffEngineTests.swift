@@ -126,7 +126,7 @@ public enum DiffEngineTests {
             try expect(coord.diffResult.hunks.isEmpty, "Hunks must be empty")
             try expect(coord.diffResult.additionsCount == 0)
             try expect(coord.diffResult.deletionsCount == 0)
-            try expect(coord.leftCleanText == coord.rightCleanText)
+            try expect(leftEditor.text == rightEditor.text)
         }
 
         testRunner("Hunk action button appears on right edge of Left pane on hover") {

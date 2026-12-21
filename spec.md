@@ -68,7 +68,6 @@
 | **Gutter Ruler** | `LineNumberRulerView` | Displays line numbers, addition `+` and deletion `-` indicators, spacer hatches, and hosts the Right pane `⬅` merge button. |
 | **Seam Margin** | `DiffActionMarginView` | 32pt text-free zone on the trailing edge of the Left pane; hosts the Left pane `➔` merge button and enforces an arrow cursor. |
 | **Action Button** | `HunkActionButton` | Borderless, background-free floating button displaying `➔` or `⬅`; enlarges with glow on hover; triggers hunk copy. |
-| **Status Capsule** | `ModernStatusCapsuleView` | Displays live diff state (`Ready for input`, `Files identical`, or `● N changes +A -D`). |
 
 ---
 
@@ -577,5 +576,5 @@ To reproduce this system from scratch:
 6. **Implement Coordinators:**
    - `DiffCoordinator`: Manages paragraph spacing calculations, debounced background diffing, and hunk copy operations.
    - `DiffScrollCoordinator`: Synchronizes scroll views using `documentOffsetY`.
-7. **Assemble UI:** Create `MainWindowController` with frosted 48pt `NSVisualEffectView`, `ModernPillButton` controls, and `ModernStatusCapsuleView`.
+7. **Assemble UI:** Create `MainWindowController` with frosted 48pt `NSVisualEffectView` and `ModernPillButton` controls.
 8. **Verify:** Run the full 22-test suite via `swift test`.

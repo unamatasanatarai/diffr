@@ -75,10 +75,6 @@ public struct LoadedTextFile {
 public enum TextFileLoader {
     public static let maxFileSize: Int64 = 32 * 1024 * 1024
 
-    public static func load(url: URL, maxSize: Int64 = maxFileSize) throws -> String {
-        return try loadFile(url: url, maxSize: maxSize).text
-    }
-
     public static func loadFile(url: URL, maxSize: Int64 = maxFileSize) throws -> LoadedTextFile {
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
         guard values.isRegularFile == true else { throw TextFileLoadError.notARegularFile }
@@ -89,10 +85,6 @@ public enum TextFileLoader {
         guard Int64(data.count) <= maxSize else { throw TextFileLoadError.tooLarge(bytes: Int64(data.count), limit: maxSize) }
         let (text, encoding) = try decodeWithEncoding(data)
         return LoadedTextFile(url: url, text: text, encoding: encoding, modificationDate: values.contentModificationDate)
-    }
-
-    public static func decode(_ data: Data) throws -> String {
-        return try decodeWithEncoding(data).text
     }
 
     public static func decodeWithEncoding(_ data: Data) throws -> (text: String, encoding: TextFileEncoding) {
